@@ -463,6 +463,22 @@ class VideoContainer {
     return true;
   }
 
+  /** 供端到端测试使用：在播放区中心注入一格真实滚轮（正=上，负=下）。 */
+  simulateWheel(delta) {
+    if (!this.hwnd) return false;
+    const r = {};
+    if (!GetWindowRect(this.hwnd, r)) return false;
+    const x = Math.round((Number(r.left) + Number(r.right)) / 2);
+    const y = Math.round((Number(r.top) + Number(r.bottom)) / 2);
+    SetForegroundWindow(this.parent);
+    keybd_event(0x1b, 0, 0, 0n); // 关掉可能残留的原生菜单
+    keybd_event(0x1b, 0, 2, 0n);
+    if (!SetCursorPos(x, y)) return false;
+    const data = Number(delta) < 0 ? 0xFFFFFF88 : 120; // -120 的 32 位补码
+    mouse_event(0x0800, 0, 0, data, 0n); // MOUSEEVENTF_WHEEL
+    return true;
+  }
+
   /** 供端到端测试使用：注入一次真实的鼠标右键（会经过 WH_MOUSE 钩子）。 */
   simulateRealRightClick() {
     if (!this.hwnd) return false;

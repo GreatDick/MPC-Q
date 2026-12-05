@@ -108,7 +108,8 @@ async function elemCenter(ws, id, selector) {
       return JSON.stringify({x:window.screenX,y:window.screenY,w:window.outerWidth,h:window.outerHeight,
         aw:screen.availWidth,ah:screen.availHeight,native:d.native&&d.native.container});
     })()`);
-    check('主窗口不铺满整个系统屏幕', win.w < win.aw && win.h < win.ah,
+    // 窄屏（如 768 宽）下窗口宽度只能等于工作区宽度，用高度判断是否铺满屏幕。
+    check('主窗口不铺满整个系统屏幕', win.w <= win.aw && win.h < win.ah,
       JSON.stringify({ w: win.w, h: win.h, availW: win.aw, availH: win.ah }));
 
     // ---------- 2. 真实点击设置按钮 ----------

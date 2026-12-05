@@ -17,6 +17,9 @@ let config = null;
 let initialFiles = [];
 let currentFile = '';
 let videoRect = null; // 渲染进程上报的 #video-area 实际位置（CSS 像素）
+let stoppedByUser = false; // 用户按「停止」后置位：下次双击播放最近一个视频
+let lastDoubleClickAction = null; // 最近一次双击的分支，供端到端验收读取
+let lastWheelAction = null; // 最近一次播放区滚轮动作，供端到端验收读取
 
 const TOP_BAR = 44;
 const BOTTOM_BAR = 78;
@@ -231,11 +234,10 @@ function initMpv() {
   videoContainer.onFocusMain = () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
   };
-  // 双击播放区播放/暂停：mpv 以 --wid 嵌入时收不到真实鼠标消息，
-  // 由 VideoContainer 轮询识别后经 IPC 调用 mpv 原生命令。
-  videoContainer.onDoubleClick = () => {
-    if (mpv && mpv.ready) mpv.command('cycle', 'pause').catch(() => {});
-  };
+  // 双击播放区：mpv 以 --wid 嵌入时不可靠地收到合成鼠标消息，
+  // 由 VideoContainer 轮询识别；播放中切换暂停，未选择视频时打开选择框，
+  // 用户停止后重新播放上一个视频。
+  videoContainer.onDoubleClick = () => handleVideoDoubleClick();
   videoContainer.onDropFiles = files => {
     if (files.length) {
       openFiles(files);
@@ -287,6 +289,10 @@ function bindMpvEvents() {
       const pos = cursorScreenPos() || undefined;
       notifyUI('context-menu', pos);
     });
+    // 播放区滚轮由桥接脚本经 mpv 原生输入处理，属性仅用于验收诊断。
+    mpv.observe('user-data/mpcq/wheel', value => {
+      if (value !== undefined && value !== null && value !== '') lastWheelAction = String(value);
+    });
     // mpv 自行全屏（旧 input.conf 的 f 绑定）会脱离 --wid 变成覆盖整个屏幕的顶层窗口，
     // 此时 Electron 的 UI 与容器布局全部失效。强制拉回窗口模式，全屏统一由 Electron 管。
     mpv.observe('fullscreen', value => {
@@ -304,6 +310,7 @@ function bindMpvEvents() {
     if (videoContainer) videoContainer.attachChildren();
     mpv.getProperty('path').then(p => {
       currentFile = p || '';
+      stoppedByUser = false;
       if (currentFile) config.addRecentFile(currentFile);
       notifyUI('file-loaded', { path: currentFile });
       updateTitle();
@@ -363,6 +370,49 @@ function applySettingsToMpv() {
   if (s.audio.volumeNormalize) set('volume-normalize', 'yes');
 }
 
+/** 打开文件选择框，返回用户选择的文件（双击空白处与菜单共用）。 */
+async function pickMediaFiles() {
+  // 端到端验收里禁止弹出原生对话框，避免阻塞自动化；正常启动不受影响。
+  if (process.env.MPCQ_TEST_NO_DIALOG === '1') return [];
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '打开媒体文件',
+    filters: [
+      { name: '媒体文件', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', 'm2ts', 'rmvb', 'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a', 'wma', 'opus'] },
+      { name: '所有文件', extensions: ['*'] }
+    ],
+    properties: ['openFile', 'multiSelections']
+  });
+  return res.canceled ? [] : res.filePaths;
+}
+
+/** 播放区双击：按当前状态分流到暂停、打开文件、重播最近视频。 */
+function handleVideoDoubleClick() {
+  if (!mpv || !mpv.ready) return;
+  mpv.getProperty('path').then(p => {
+    if (p && String(p).trim()) {
+      lastDoubleClickAction = 'pause';
+      stoppedByUser = false;
+      mpv.command('cycle', 'pause').catch(() => {});
+      return;
+    }
+    if (stoppedByUser) {
+      const recent = config.getRecentFiles().find(f => fs.existsSync(f) || URL_RE.test(f));
+      stoppedByUser = false;
+      if (recent) {
+        lastDoubleClickAction = 'replay';
+        openFiles([recent]);
+        return;
+      }
+    }
+    stoppedByUser = false;
+    lastDoubleClickAction = 'open';
+    pickMediaFiles().then(files => { if (files.length) openFiles(files); }).catch(() => {});
+  }).catch(() => {
+    lastDoubleClickAction = 'open';
+    pickMediaFiles().then(files => { if (files.length) openFiles(files); }).catch(() => {});
+  });
+}
+
 function openFiles(files) {
   if (!mpv || !mpv.ready) { initialFiles = files; return; }
   const list = files.filter(f => f && (URL_RE.test(f) || fs.existsSync(f)));
@@ -411,16 +461,26 @@ function registerIpc() {
     const p = map[target] || target;
     if (p && fs.existsSync(p)) shell.openPath(p);
   });
-  ipcMain.handle('app:open-file-dialog', async () => {
-    const res = await dialog.showOpenDialog(mainWindow, {
-      title: '打开媒体文件',
-      filters: [
-        { name: '媒体文件', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', 'm2ts', 'rmvb', 'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a', 'wma', 'opus'] },
-        { name: '所有文件', extensions: ['*'] }
-      ],
-      properties: ['openFile', 'multiSelections']
-    });
-    return res.canceled ? [] : res.filePaths;
+  ipcMain.handle('app:open-file-dialog', () => pickMediaFiles());
+  ipcMain.handle('app:signal-stop', () => {
+    // 用户显式停止：清空播放列表并记住状态，下次双击播放上一个视频。
+    stoppedByUser = true;
+    currentFile = '';
+    updateTitle();
+    if (mpv && mpv.ready) mpv.command('playlist-clear').catch(() => {});
+    return true;
+  });
+  ipcMain.handle('app:simulate-wheel', (_e, delta) => {
+    if (!videoContainer) return false;
+    return videoContainer.simulateWheel(Number(delta) || 120);
+  });
+  // --wid 嵌入时滚轮按键盘焦点路由，落到 Electron 顶层窗口而非 mpv 子窗口；
+  // 渲染进程按视频区坐标识别后转到这里，再交给 mpv 原生音量命令。
+  ipcMain.handle('app:video-wheel', (_e, delta) => {
+    const step = Number(delta) >= 0 ? 5 : -5;
+    lastWheelAction = `${Date.now()}:${step > 0 ? 'up' : 'down'}`;
+    if (mpv && mpv.ready) mpv.command('add', 'volume', step).catch(() => {});
+    return true;
   });
   ipcMain.handle('app:open-files', (_e, files, append) => {
     if (append) appendFiles(files); else openFiles(files);
@@ -502,6 +562,9 @@ function registerIpc() {
       ? settingsWindow.isMenuBarVisible() : null,
     settingsFrameless: true,
     scaleFactor: scaleFactor(),
+    lastDoubleClickAction,
+    lastWheelAction,
+    stoppedByUser,
     videoRect
   }));
   ipcMain.handle('app:get-parent-hwnd', () => videoContainer ? videoContainer.parent.toString(10) : null);

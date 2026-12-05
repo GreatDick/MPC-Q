@@ -36,6 +36,12 @@ button { background: none; border: 0; cursor: pointer; }
 button:focus, button:focus-visible, [role=button]:focus, [role=button]:focus-visible {
   outline: none !important;
 }
+/* 音量/进度滑块点击后同样会留下系统主题的橙色焦点框；只去掉焦点轮廓，
+   不碰 .ctrl-text.active 的 inset 下划线。 */
+input[type=range]:focus, input[type=range]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
 input[type=range] { cursor: pointer; }
 .hidden { display: none !important; }
 

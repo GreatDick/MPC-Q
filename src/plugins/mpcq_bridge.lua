@@ -8,6 +8,7 @@
 -- Win32 GetCursorPos 取真实屏幕坐标，因此这里只需写入一个单调递增的序号触发变化。
 
 local seq = 0
+local wheel_seq = 0
 
 local function notify_host()
   seq = seq + 1
@@ -20,5 +21,15 @@ mp.add_forced_key_binding('MBTN_RIGHT', 'mpcq-context-menu', notify_host)
 
 -- 同时支持在 input.conf 里写 script-binding mpcq/context-menu 主动调用。
 mp.register_script_message('mpcq-context-menu', notify_host)
+
+-- 播放区滚轮调音量。mpv 的默认 WHEEL_UP/DOWN 绑定可被 input.conf 覆盖，
+-- 这里用 forced binding 保证外壳提供的交互始终可用；序号仅供端到端验收读取。
+local function wheel_volume(delta)
+  mp.commandv('add', 'volume', tostring(delta))
+  wheel_seq = wheel_seq + 1
+  mp.set_property('user-data/mpcq/wheel', wheel_seq .. ':' .. (delta > 0 and 'up' or 'down'))
+end
+mp.add_forced_key_binding('WHEEL_UP', 'mpcq-wheel-up', function() wheel_volume(5) end)
+mp.add_forced_key_binding('WHEEL_DOWN', 'mpcq-wheel-down', function() wheel_volume(-5) end)
 
 mp.msg.info('MPC-Q input bridge loaded')

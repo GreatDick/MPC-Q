@@ -83,6 +83,22 @@ class PlayerController {
       this.api.mpv('set_property', ['volume', v]);
     });
 
+    // 播放区滚轮调音量：mpv 以 --wid 嵌入时，滚轮按键盘焦点路由到 Electron
+    // 顶层窗口而不是 mpv 子窗口，因此在这里按视频区坐标识别并转发给 mpv。
+    // 设置窗口是独立窗口，它的滚轮不会进入这里；控制栏/侧栏坐标也不在视频区内。
+    let lastWheelAt = 0;
+    window.addEventListener('wheel', e => {
+      const area = document.getElementById('video-area');
+      if (!area) return;
+      const r = area.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelAt < 45) return; // 触控板高密度事件节流，避免音量瞬间拉满
+      lastWheelAt = now;
+      this.api.videoWheel(e.deltaY < 0 ? 5 : -5);
+    }, { passive: false });
+
     document.getElementById('resume-yes').addEventListener('click', () => {
       if (window.__mpcqPanels) window.__mpcqPanels.hideAll();
       this.api.mpv('seek', [this.resumePos, 'absolute', 'exact']);
@@ -177,9 +193,16 @@ class PlayerController {
   togglePause() { this.api.mpv('cycle', ['pause']); }
   toggleMute() { this.api.mpv('cycle', ['mute']); }
   stop() {
+    this.api.signalStop();
     this.api.mpv('playlist-remove', ['current']).then(() => {
       this.state.playlist = [];
       this.onPlaylistChange && this.onPlaylistChange([]);
+      this.state['media-title'] = '';
+      this.state.duration = 0;
+      this.state['time-pos'] = 0;
+      this.render();
+      this.el.centerHint.classList.remove('dim');
+      this.api.videoVisibility(false);
     });
   }
   updateDanmakuState() {

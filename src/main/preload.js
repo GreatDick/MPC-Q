@@ -43,6 +43,9 @@ contextBridge.exposeInMainWorld('mpcq', {
   simulateRealRightClick: () => ipcRenderer.invoke('app:simulate-real-right-click'),
   simulateHookRightClick: () => ipcRenderer.invoke('app:simulate-hook-right-click'),
   simulateDoubleClick: () => ipcRenderer.invoke('app:simulate-double-click'),
+  simulateWheel: (delta) => ipcRenderer.invoke('app:simulate-wheel', delta),
+  videoWheel: (delta) => ipcRenderer.invoke('app:video-wheel', delta),
+  signalStop: () => ipcRenderer.invoke('app:signal-stop'),
 
   // 拖放文件路径：Electron 32+ 推荐 webUtils.getPathForFile（f.path 在新版已被移除）。
   getPathForFile: (file) => {

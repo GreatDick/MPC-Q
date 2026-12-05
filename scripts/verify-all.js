@@ -71,8 +71,13 @@ const ev = (ws, id, expr) => cdp(ws, id, 'Runtime.evaluate', { expression: expr,
 
     // 先播一个视频，确保有媒体和 recent 记录
     await ev(ws, 150, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false)`);
-    await sleep(2800);
-    const st0 = JSON.parse(await ev(ws, 151, `JSON.stringify({pos:window.__mpcq.player.state['time-pos'],title:window.__mpcq.player.state['media-title']})`));
+    // 测试片只有 2 秒，固定等待会偶发错过前进中的进度；轮询直到观察到 >0。
+    let st0 = { pos: 0, title: '' };
+    for (let i = 0; i < 20; i++) {
+      await sleep(300);
+      st0 = JSON.parse(await ev(ws, 151, `(async()=>{await window.mpcq.getProps(['time-pos']);return JSON.stringify({pos:window.__mpcq.player.state['time-pos'],title:window.__mpcq.player.state['media-title']})})()`));
+      if (typeof st0.pos === 'number' && st0.pos > 0) break;
+    }
     check('基线播放正常', typeof st0.pos === 'number' && st0.pos > 0, JSON.stringify(st0));
 
     // === 1. OS 真实右键 ===
