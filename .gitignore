@@ -5,5 +5,8 @@ bin/
 vendor/mpv/
 *.zip
 .tmp*
+scripts/diag-*.js
+scripts/e2e-*.js
+scripts/key-helper.js
 .DS_Store
 npm-debug.log*
