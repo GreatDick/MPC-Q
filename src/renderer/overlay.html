@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>MPC-Q Overlay</title>
+  <link rel="stylesheet" href="styles/main.css">
+</head>
+<body class="overlay-host">
+<div id="app">
+
+  <!-- 轨道选择菜单 -->
+  <div id="track-menu" class="track-menu hidden"></div>
+
+  <!-- 播放列表抽屉 -->
+  <aside id="playlist-panel" class="panel hidden">
+    <div class="panel-head">
+      <h3>播放列表 <span id="playlist-count" class="badge">0</span></h3>
+      <button class="icon-btn" id="btn-playlist-close">✕</button>
+    </div>
+    <div class="panel-actions">
+      <button id="btn-pl-add" class="mini-btn">添加文件</button>
+      <button id="btn-pl-clear" class="mini-btn">清空</button>
+    </div>
+    <ul id="playlist-items"></ul>
+    <div class="panel-foot">双击项目播放 · 右键移除</div>
+  </aside>
+
+  <!-- 拖放提示 -->
+  <div id="drop-hint" class="drop-hint">松开以播放</div>
+
+  <!-- 继续播放提示 -->
+  <div id="resume-toast" class="toast hidden">
+    <span id="resume-text">继续上次播放位置？</span>
+    <button id="resume-yes">继续</button>
+    <button id="resume-no">从头播放</button>
+  </div>
+
+  <!-- 轻量提示 -->
+  <div id="osd-toast" class="osd-toast hidden"></div>
+
+  <!-- 设置面板 -->
+  <div id="settings-overlay" class="overlay hidden">
+    <div class="settings-dialog">
+      <div class="settings-sidebar">
+        <div class="settings-brand">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2.5 3.5 7v10L12 21.5 20.5 17V7L12 2.5Z" fill="currentColor"/></svg>
+          <span>设置</span>
+        </div>
+        <nav id="settings-nav">
+          <button class="nav-item active" data-section="general">常规</button>
+          <button class="nav-item" data-section="playback">播放</button>
+          <button class="nav-item" data-section="video">画面</button>
+          <button class="nav-item" data-section="audio">音频</button>
+          <button class="nav-item" data-section="subtitle">字幕</button>
+          <button class="nav-item" data-section="interface">界面</button>
+          <button class="nav-item" data-section="advanced">插件与配置</button>
+          <button class="nav-item" data-section="about">关于</button>
+        </nav>
+        <div class="sidebar-foot">
+          <button id="btn-reset" class="mini-btn danger">恢复默认</button>
+        </div>
+      </div>
+      <div class="settings-content">
+        <div class="settings-head">
+          <h2 id="settings-title">常规</h2>
+          <button class="icon-btn" id="btn-settings-close">✕</button>
+        </div>
+        <div class="settings-body" id="settings-body"></div>
+        <div class="settings-foot">
+          <span class="hint-text" id="settings-hint">设置即时生效</span>
+          <button id="btn-settings-save" class="primary-btn">保存并应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 关于 -->
+  <div id="about-overlay" class="overlay hidden">
+    <div class="about-dialog">
+      <h2>MPC-Q</h2>
+      <p class="about-sub">基于 mpv 的现代播放器</p>
+      <div class="about-info" id="about-info"></div>
+      <p>保留 mpv 原生脚本、着色器、input.conf 与全部播放能力。</p>
+      <button class="primary-btn" id="btn-about-close">关闭</button>
+    </div>
+  </div>
+
+  <!-- SettingsPanel 构造函数会查询该按钮；overlay 中不需要显示 -->
+  <button id="btn-settings" class="hidden"></button>
+</div>
+<script src="js/i18n.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/overlay.js"></script>
+</body>
+</html>

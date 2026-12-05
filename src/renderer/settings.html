@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>设置 - MPC-Q</title>
+  <link rel="stylesheet" href="styles/main.css">
+</head>
+<body class="settings-host">
+<div id="settings-overlay" class="settings-page">
+  <div class="settings-dialog">
+    <div class="settings-sidebar">
+      <div class="settings-brand">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2.5 3.5 7v10L12 21.5 20.5 17V7L12 2.5Z" fill="currentColor"/></svg>
+        <span>设置</span>
+      </div>
+      <nav id="settings-nav">
+        <button class="nav-item active" data-section="general">常规</button>
+        <button class="nav-item" data-section="playback">播放</button>
+        <button class="nav-item" data-section="video">画面</button>
+        <button class="nav-item" data-section="audio">音频</button>
+        <button class="nav-item" data-section="subtitle">字幕</button>
+        <button class="nav-item" data-section="interface">界面</button>
+        <button class="nav-item" data-section="advanced">插件与配置</button>
+        <button class="nav-item" data-section="about">关于</button>
+      </nav>
+      <div class="sidebar-foot">
+        <button id="btn-reset" class="mini-btn danger">恢复默认</button>
+      </div>
+    </div>
+    <div class="settings-content">
+      <div class="settings-head">
+        <h2 id="settings-title">常规</h2>
+        <button class="icon-btn" id="btn-settings-close">✕</button>
+      </div>
+      <div class="settings-body" id="settings-body"></div>
+      <div class="settings-foot">
+        <span class="hint-text" id="settings-hint">设置即时生效</span>
+        <button id="btn-settings-save" class="primary-btn">保存并应用</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="settings-toast" class="osd-toast hidden"></div>
+<!-- SettingsPanel 构造函数会查询该按钮 -->
+<button id="btn-settings" class="hidden"></button>
+<script src="js/i18n.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/settings-boot.js"></script>
+</body>
+</html>

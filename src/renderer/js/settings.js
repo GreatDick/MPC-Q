@@ -1,0 +1,389 @@
+'use strict';
+/** 设置面板渲染与配置读写。 */
+const SECTIONS = {
+  general: {
+    title: '常规',
+    desc: '应用的启动行为与基础选项。所有 mpv 原生配置在「插件与配置」中单独管理。',
+    groups: [
+      {
+        title: '启动',
+        rows: [
+          { key: 'general.language', label: '界面语言', type: 'select', options: [['zh-CN', '简体中文'], ['en-US', 'English']] },
+          { key: 'general.rememberWindow', label: '记住窗口位置与大小', type: 'toggle', desc: '下次启动时恢复上次的窗口布局' },
+          { key: 'general.autoFullscreen', label: '启动时全屏', type: 'toggle' },
+          { key: 'general.singleInstance', label: '单实例运行', type: 'toggle', desc: '从文件管理器打开文件时复用已有窗口' }
+        ]
+      }
+    ]
+  },
+  playback: {
+    title: '播放',
+    desc: '控制播放行为、音量与进度记忆。',
+    groups: [
+      {
+        title: '播放行为',
+        rows: [
+          { key: 'playback.autoplayNext', label: '自动播放下一项', type: 'toggle' },
+          { key: 'playback.loopMode', label: '循环模式', type: 'select', options: [['off', '不循环'], ['all', '列表循环'], ['one', '单文件循环']] },
+          { key: 'playback.keepOpen', label: '播放结束后保持画面', type: 'toggle', desc: '对应 mpv 的 keep-open' },
+          { key: 'playback.rememberPos', label: '记忆播放进度', type: 'toggle', desc: '下次打开同一文件时提示继续播放' }
+        ]
+      },
+      {
+        title: '音量与速度',
+        rows: [
+          { key: 'playback.defaultVolume', label: '默认音量', type: 'range', min: 0, max: 150, step: 1 },
+          { key: 'playback.maxVolume', label: '最大音量', type: 'range', min: 100, max: 300, step: 5 },
+          { key: 'playback.speed', label: '默认播放速度', type: 'range', min: 0.25, max: 4, step: 0.25, decimals: 2 }
+        ]
+      }
+    ]
+  },
+  video: {
+    title: '画面',
+    desc: '画面渲染与解码选项，直接对应 mpv 原生属性。',
+    groups: [
+      {
+        title: '解码',
+        rows: [
+          { key: 'video.hwdec', label: '硬件解码', type: 'select', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['d3d11va', 'D3D11VA'], ['nvdec', 'NVDEC'], ['cuda', 'CUDA']] },
+          { key: 'video.vo', label: '视频输出', type: 'select', options: [['gpu-next', 'gpu-next（推荐）'], ['gpu', 'gpu'], ['d3d11', 'd3d11']] },
+          { key: 'video.keepaspect', label: '保持宽高比', type: 'toggle' }
+        ]
+      },
+      {
+        title: '图像',
+        rows: [
+          { key: 'video.deinterlace', label: '开启反交错', type: 'toggle' },
+          { key: 'video.screenshotFormat', label: '截图格式', type: 'select', options: [['png', 'PNG'], ['jpg', 'JPEG'], ['webp', 'WebP']] }
+        ]
+      }
+    ]
+  },
+  audio: {
+    title: '音频',
+    desc: '音频输出与响度处理。',
+    groups: [
+      {
+        title: '输出',
+        rows: [
+          { key: 'audio.audioDevice', label: '音频设备', type: 'text', desc: 'auto 表示使用系统默认设备；也可填 mpv 设备名' },
+          { key: 'audio.channels', label: '声道数', type: 'select', options: [['auto', '自动'], ['2', '立体声'], ['6', '5.1'], ['8', '7.1']] },
+          { key: 'audio.volumeNormalize', label: '响度归一化', type: 'toggle', desc: '对音量较小的片源自动增益' }
+        ]
+      }
+    ]
+  },
+  subtitle: {
+    title: '字幕',
+    desc: '字幕自动加载规则与默认样式，可通过 mpv.conf 进一步定制。',
+    groups: [
+      {
+        title: '加载',
+        rows: [
+          { key: 'subtitle.autoLoad', label: '自动加载外置字幕', type: 'toggle' },
+          { key: 'subtitle.preferredLangs', label: '优先语言', type: 'text', desc: '例如 zh,en,chi,eng' },
+          { key: 'subtitle.encoding', label: '字幕编码', type: 'select', options: [['UTF-8', 'UTF-8'], ['GB18030', 'GB18030'], ['BIG5', 'BIG5'], ['auto', '自动探测']] }
+        ]
+      },
+      {
+        title: '样式',
+        rows: [
+          { key: 'subtitle.fontSize', label: '字幕字号', type: 'range', min: 12, max: 96, step: 1 },
+          { key: 'subtitle.color', label: '字幕颜色', type: 'color' },
+          { key: 'subtitle.borderColor', label: '描边颜色', type: 'color' }
+        ]
+      }
+    ]
+  },
+  interface: {
+    title: '界面',
+    desc: '播放器外观与交互方式。',
+    groups: [
+      {
+        title: '外观',
+        rows: [
+          { key: 'interface.accent', label: '主题强调色', type: 'color' },
+          { key: 'interface.showOsc', label: '窗口模式显示 mpv 原生 OSC', type: 'toggle', desc: '关闭时使用播放器自带控制栏；全屏时始终启用原生 OSC' },
+          { key: 'interface.cursorAutoHide', label: '播放时自动隐藏鼠标', type: 'toggle' },
+          { key: 'interface.showStatusBar', label: '显示底部状态栏', type: 'toggle' }
+        ]
+      }
+    ]
+  }
+};
+
+class SettingsPanel {
+  constructor(api, player) {
+    this.api = api;
+    this.player = player;
+    this.settings = null;
+    this.current = 'general';
+    this.overlay = document.getElementById('settings-overlay');
+    this.body = document.getElementById('settings-body');
+    this.bind();
+  }
+
+  bind() {
+    document.getElementById('btn-settings').addEventListener('click', () => this.open());
+    document.getElementById('btn-settings-close').addEventListener('click', () => this.close());
+    // 独立设置窗口里点击内容区空白处不能关闭窗口，否则用户会以为"选项点不中"。
+    document.getElementById('btn-settings-save').addEventListener('click', () => this.save());
+    document.getElementById('btn-reset').addEventListener('click', async () => {
+      if (!confirm('确定恢复所有设置为默认值？')) return;
+      this.settings = await this.api.resetSettings();
+      this.applyAccent();
+      this.renderSection(this.current);
+      this.player.showToast('已恢复默认设置');
+    });
+    document.querySelectorAll('#settings-nav .nav-item').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#settings-nav .nav-item').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.current = btn.dataset.section;
+        this.renderSection(this.current);
+      });
+    });
+  }
+
+  async open(section) {
+    this.settings = await this.api.getSettings();
+    if (section && SECTIONS[section]) this.current = section;
+    this.overlay.classList.remove('hidden');
+    // 独立设置窗口无需隐藏视频；只有主窗口内嵌模式才需要避让原生窗口。
+    if (!window.__mpcqOverlay && !window.__mpcqSettingsHost) this.api.videoVisibility(false);
+    this.renderSection(this.current);
+  }
+
+  close() {
+    this.overlay.classList.add('hidden');
+    if (!window.__mpcqOverlay && !window.__mpcqSettingsHost) {
+      this.api.videoVisibility(!!(this.player && this.player.state && this.player.state['media-title']));
+    }
+  }
+
+  get(obj, key) {
+    return key.split('.').reduce((o, k) => (o && o[k] !== undefined ? o[k] : undefined), obj);
+  }
+
+  set(obj, key, value) {
+    const parts = key.split('.');
+    let cur = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+      cur = cur[parts[i]];
+    }
+    cur[parts[parts.length - 1]] = value;
+  }
+
+  renderSection(name) {
+    if (name === 'advanced') return this.renderAdvanced();
+    if (name === 'about') return this.renderAbout();
+    const sec = SECTIONS[name];
+    if (!sec) return;
+    document.getElementById('settings-title').textContent = sec.title;
+    let html = `<p class="section-desc">${sec.desc}</p>`;
+    for (const group of sec.groups) {
+      html += `<div class="setting-group"><div class="group-title">${group.title}</div>`;
+      for (const row of group.rows) {
+        html += this.renderRow(row);
+      }
+      html += '</div>';
+    }
+    this.body.innerHTML = html;
+    this.bindRows(sec.groups);
+  }
+
+  renderRow(row) {
+    const value = this.get(this.settings, row.key);
+    let control = '';
+    switch (row.type) {
+      case 'toggle':
+        control = `<label class="switch"><input type="checkbox" data-key="${row.key}" ${value ? 'checked' : ''}><span class="slider"></span></label>`;
+        break;
+      case 'select': {
+        // 自绘下拉：Electron 的原生 <select> 在无边框窗口里弹层不稳定，
+        // 用户反馈"选项点不中"。自绘下拉完全走 DOM 事件，可可靠点选。
+        const currentLabel = (row.options.find(([v]) => String(v) === String(value)) || ['', value])[1];
+        control = `<div class="dd" data-key="${row.key}">
+          <button type="button" class="dd-value" data-value="${escAttr(String(value))}">${escHtml(currentLabel)}<span class="dd-arrow">▾</span></button>
+          <div class="dd-list hidden">${row.options.map(([v, label]) =>
+            `<button type="button" data-value="${escAttr(String(v))}" class="${String(value) === String(v) ? 'selected' : ''}">${escHtml(label)}</button>`).join('')}</div>
+        </div>`;
+        break;
+      }
+      case 'range':
+        control = `<input type="range" data-key="${row.key}" min="${row.min}" max="${row.max}" step="${row.step}" value="${value}"><span class="range-value" data-for="${row.key}">${Number(value).toFixed(row.decimals || 0)}</span>`;
+        break;
+      case 'color':
+        control = `<input type="text" data-key="${row.key}" value="${value || ''}" placeholder="#RRGGBB">`;
+        break;
+      default:
+        control = `<input type="text" data-key="${row.key}" value="${value !== undefined ? value : ''}">`;
+    }
+    return `<div class="setting-row"><div class="setting-label"><span class="name">${row.label}</span>${row.desc ? `<span class="desc">${row.desc}</span>` : ''}</div><div class="setting-control">${control}</div></div>`;
+  }
+
+  bindRows(groups) {
+    const rows = groups.flatMap(g => g.rows);
+    this.body.querySelectorAll('[data-key]').forEach(el => {
+      const row = rows.find(r => r.key === el.dataset.key);
+      if (!row) return;
+      if (row.type === 'select') {
+        const list = el.querySelector('.dd-list');
+        const valueBtn = el.querySelector('.dd-value');
+        valueBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          document.querySelectorAll('.dd-list').forEach(l => { if (l !== list) l.classList.add('hidden'); });
+          list.classList.toggle('hidden');
+        });
+        list.querySelectorAll('button[data-value]').forEach(b => {
+          b.addEventListener('click', e => {
+            e.stopPropagation();
+            const v = b.dataset.value;
+            list.classList.add('hidden');
+            list.querySelectorAll('button').forEach(x => x.classList.toggle('selected', x === b));
+            valueBtn.innerHTML = `${escHtml(b.textContent)}<span class="dd-arrow">▾</span>`;
+            valueBtn.dataset.value = v;
+            this.set(this.settings, row.key, v);
+            // 语言选项必须真正生效：立即预览并写入配置，不能只是个假选项。
+            if (row.key === 'general.language' && this.api.previewLanguage) {
+              this.api.previewLanguage(v);
+            }
+            this.applyAccent();
+          });
+        });
+        return;
+      }
+      const handler = () => {
+        let value;
+        if (row.type === 'toggle') value = el.checked;
+        else if (row.type === 'range') value = Number(el.value);
+        else value = el.value;
+        this.set(this.settings, row.key, value);
+        if (row.type === 'range') {
+          const out = this.body.querySelector(`.range-value[data-for="${row.key}"]`);
+          if (out) out.textContent = Number(value).toFixed(row.decimals || 0);
+        }
+        this.applyAccent();
+      };
+      el.addEventListener('input', handler);
+      el.addEventListener('change', handler);
+    });
+  }
+
+  async renderAdvanced() {
+    document.getElementById('settings-title').textContent = '插件与配置';
+    const mpvConf = await this.api.getMpvConf();
+    const inputConf = await this.api.getInputConf();
+    const scripts = await this.api.listScripts();
+    this.body.innerHTML = `
+      <p class="section-desc">这里直接读写 mpv 原生配置文件。把别人做的 .lua / .js 插件放进配置目录的 scripts/ 文件夹后重启播放器即可生效；启用/停用也需要重启。修改配置后点击「保存并应用」，播放时按 <code>Shift+I</code> 可重新载入 input.conf。</p>
+      <div class="setting-group">
+        <div class="group-title">mpv 配置目录</div>
+        <div class="setting-row">
+          <div class="setting-label"><span class="name">打开配置目录</span><span class="desc">存放 mpv.conf、input.conf、scripts/、script-opts/</span></div>
+          <div class="setting-control"><button class="mini-btn" id="open-config">打开目录</button></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span class="name">截图目录</span><span class="desc">mpv 截图保存位置</span></div>
+          <div class="setting-control"><input type="text" id="screenshot-dir" value="${this.settings.advanced.screenshotDir || ''}"><button class="mini-btn" id="pick-screenshot">选择</button></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span class="name">附加 mpv 启动参数</span><span class="desc">空格分隔，重启播放器后生效</span></div>
+          <div class="setting-control"><input type="text" data-key="advanced.extraArgs" value="${this.settings.advanced.extraArgs || ''}"></div>
+        </div>
+      </div>
+      <div class="setting-group">
+        <div class="group-title">脚本插件</div>
+        <div id="script-list" class="script-list">${scripts.length ? scripts.map(s => `
+          <div class="script-item ${s.enabled ? '' : 'disabled'}">
+            <span class="script-name">${s.name}</span>
+            <span class="script-state">${s.enabled ? '已启用' : '已停用'}</span>
+            <button class="mini-btn" data-script="${s.file}">${s.enabled ? '停用' : '启用'}</button>
+          </div>`).join('') : '<div class="script-empty">暂无脚本。把 .lua / .js 文件放入配置目录的 scripts/ 文件夹即可。</div>'}</div>
+      </div>
+      <div class="editor-block">
+        <div class="editor-head"><h4>mpv.conf</h4><button class="mini-btn" id="reload-config">重新载入</button></div>
+        <textarea id="mpv-conf">${escapeHtml(mpvConf)}</textarea>
+      </div>
+      <div class="editor-block">
+        <div class="editor-head"><h4>input.conf（快捷键绑定）</h4></div>
+        <textarea id="input-conf">${escapeHtml(inputConf)}</textarea>
+      </div>`;
+
+    this.body.querySelector('#open-config').addEventListener('click', () => this.api.openPath('config'));
+    this.body.querySelector('#pick-screenshot').addEventListener('click', async () => {
+      const dir = await this.api.chooseDirectory('选择截图目录');
+      if (dir) this.body.querySelector('#screenshot-dir').value = dir;
+    });
+    this.body.querySelectorAll('[data-script]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        await this.api.toggleScript(btn.dataset.script);
+        this.renderAdvanced();
+      });
+    });
+    this.body.querySelector('#reload-config').addEventListener('click', async () => {
+      await this.api.reloadConfig();
+      this.player.showToast('已请求 mpv 重新载入配置');
+    });
+    this.body.querySelector('[data-key="advanced.extraArgs"]').addEventListener('input', e => {
+      this.settings.advanced.extraArgs = e.target.value;
+    });
+  }
+
+  async renderAbout() {
+    document.getElementById('settings-title').textContent = '关于';
+    const v = await this.api.version();
+    let mpvVersion = '未知';
+    try { mpvVersion = await this.api.mpv('get_property', ['mpv-version']) || '未知'; } catch (e) {}
+    this.body.innerHTML = `
+      <div class="about-dialog" style="box-shadow:none;border:none;background:transparent;margin:auto">
+        <h2>MPC-Q</h2>
+        <p class="about-sub">基于 mpv 的现代播放器</p>
+        <div class="about-info">
+          <span>应用版本</span><strong>v${v.app}</strong>
+          <span>mpv 版本</span><strong>${typeof mpvVersion === 'string' ? mpvVersion : 'mpv 0.42.0'}</strong>
+          <span>Electron</span><strong>${v.electron}</strong>
+          <span>架构</span><strong>${v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
+        </div>
+        <p>保留 mpv 原生脚本、着色器、input.conf 与全部播放能力。<br>界面与 mpv 内核通过 JSON IPC 通信，插件无需任何适配。</p>
+      </div>`;
+  }
+
+  applyAccent() {
+    const color = this.get(this.settings, 'interface.accent');
+    if (color) document.documentElement.style.setProperty('--accent', color);
+  }
+
+  async save() {
+    // 收集基础设置
+    if (this.current in SECTIONS) {
+      // 已在输入时写入 this.settings
+    } else if (this.current === 'advanced') {
+      const mpvConf = this.body.querySelector('#mpv-conf');
+      const inputConf = this.body.querySelector('#input-conf');
+      const screenshotDir = this.body.querySelector('#screenshot-dir');
+      if (mpvConf) await this.api.setMpvConf(mpvConf.value);
+      if (inputConf) await this.api.setInputConf(inputConf.value);
+      if (screenshotDir) this.settings.advanced.screenshotDir = screenshotDir.value;
+    }
+    this.settings = await this.api.setSettings(this.settings);
+    this.applyAccent();
+    this.player.showToast('设置已保存');
+    this.close();
+  }
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+window.SettingsPanel = SettingsPanel;
+
+
+function escHtml(str) {
+  return String(str === undefined || str === null ? '' : str).replace(/[&<>"']/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function escAttr(str) { return escHtml(str).replace(/`/g, '&#96;'); }

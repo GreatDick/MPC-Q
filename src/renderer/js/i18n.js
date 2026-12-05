@@ -1,0 +1,238 @@
+'use strict';
+/**
+ * 轻量界面翻译。
+ * 主窗口与设置窗口共用：设置里的“界面语言”会真实切换所有已收录文案。
+ * 采用 DOM 文本替换，动态生成的菜单/设置项也会由 MutationObserver 自动翻译。
+ */
+const EN = {
+  // 通用
+  '就绪': 'Ready', '播放中': 'Playing', '已暂停': 'Paused', '载入中…': 'Loading…',
+  '未打开文件': 'No file opened', '继续上次播放位置？': 'Resume from last position?',
+  '继续上次播放位置（': 'Resume from (', '未知': 'Unknown', '关闭': 'Close',
+  '设置': 'Settings', '常规': 'General', '播放': 'Playback', '画面': 'Video',
+  '音频': 'Audio', '字幕': 'Subtitles', '界面': 'Interface', '关于': 'About',
+  '文件': 'File', '媒体': 'Media', '输出': 'Output', '解码': 'Decoding',
+  '启动': 'Startup', '外观': 'Appearance', '图像': 'Image', '样式': 'Style',
+  '加载': 'Loading', '内核': 'Core', '架构': 'Architecture', '音频轨道': 'Audio track',
+  '音轨': 'Audio track', '弹幕': 'Danmaku', '音量': 'Volume', '状态栏': 'Status bar',
+  '播放列表': 'Playlist', '截图': 'Screenshot', '停止': 'Stop', '启用': 'Enable',
+  '停用': 'Disable', '已启用': 'Enabled', '已停用': 'Disabled', '选择': 'Choose',
+  '清空': 'Clear', '继续': 'Resume', '自动': 'Auto', '从头播放': 'Play from start',
+  '（默认）': '(default)', '· 默认': '· default', '大厅': 'Lobby',
+  'x64 (64 位)': 'x64 (64-bit)', 'x86 (32 位)': 'x86 (32-bit)',
+
+  // 标题栏 / 控制栏
+  '最小化': 'Minimize', '最大化': 'Maximize', 'MPC-Q': 'MPC-Q',
+  '重新播放最近视频': 'Replay recent video', '上一个 (P)': 'Previous (P)',
+  '下一个 (N)': 'Next (N)', '静音 (M)': 'Mute (M)', '截图 (S)': 'Screenshot (S)',
+  '设置 (Ctrl+,)': 'Settings (Ctrl+,)', '全屏 (F)': 'Fullscreen (F)',
+  '播放/暂停 (空格)': 'Play/Pause (Space)',
+  'Ctrl+O 打开 \u00a0·\u00a0 拖放文件到窗口 \u00a0·\u00a0 F 全屏':
+    'Ctrl+O Open · Drop files to play · F Fullscreen',
+  '打开文件开始播放 · 支持 mpv 全部插件与脚本':
+    'Open a file to start · Full mpv plugin support',
+
+  // 侧边面板 / 浮层
+  '播放列表抽屉': 'Playlist drawer', '轨道选择菜单': 'Track menu',
+  '设置面板': 'Settings panel', '继续播放提示': 'Resume prompt',
+  '轻量提示': 'Toast', '底部控制栏': 'Bottom control bar',
+  '顶部标题栏': 'Title bar', '显示播放列表': 'Show playlist',
+  '双击项目播放 · 右键移除': 'Double-click to play · Right-click to remove',
+  '从播放列表移除': 'Remove from playlist', '关闭字幕': 'No subtitles',
+  '禁用音频': 'No audio', '关闭弹幕': 'Danmaku off',
+  'B站 XML 弹幕开关 (Ctrl+D)': 'Bilibili XML danmaku (Ctrl+D)',
+  '弹幕开关已切换': 'Danmaku toggled', '弹幕插件未启用': 'Danmaku plugin not enabled',
+  '已加载 XML 弹幕': 'XML danmaku loaded', '已加载字幕': 'Subtitle loaded',
+  '已载入:': 'Loaded:', '截图已保存': 'Screenshot saved',
+  '已从头播放': 'Restarted from beginning', '已继续上次播放位置': 'Resumed last position',
+  '正在播放': 'Now playing', '播放进度': 'Playback progress',
+
+  // 设置窗口
+  '设置 - MPC-Q': 'Settings - MPC-Q',
+  '保存并应用': 'Save & Apply', '恢复默认': 'Reset', '设置即时生效': 'Changes apply instantly',
+  '界面语言': 'Interface language', '简体中文': 'Simplified Chinese', 'English': 'English',
+  '记住窗口位置与大小': 'Remember window size and position',
+  '下次启动时恢复上次的窗口布局': 'Restore the last window layout at startup',
+  '启动时全屏': 'Start in fullscreen', '单实例运行': 'Single instance',
+  '从文件管理器打开文件时复用已有窗口': 'Reuse the existing window when opening files from Explorer',
+  '应用的启动行为与基础选项。所有 mpv 原生配置在「插件与配置」中单独管理。':
+    'Startup behavior and basic options. All native mpv settings are managed under Plugins & Config.',
+  '控制播放行为、音量与进度记忆。': 'Playback behavior, volume and resume settings.',
+  '播放行为': 'Playback behavior', '自动播放下一项': 'Auto-play next item',
+  '循环模式': 'Loop mode', '不循环': 'Off', '列表循环': 'Loop playlist',
+  '单文件循环': 'Loop file', '播放结束后保持画面': 'Keep window open after playback',
+  '对应 mpv 的 keep-open': 'Maps to mpv keep-open',
+  '记忆播放进度': 'Remember playback position', '下次打开同一文件时提示继续播放':
+    'Prompt to resume when reopening the same file',
+  '音量与速度': 'Volume & speed', '默认音量': 'Default volume',
+  '最大音量': 'Maximum volume', '默认播放速度': 'Default playback speed',
+  '画面渲染与解码选项，直接对应 mpv 原生属性。':
+    'Rendering and decoding options mapped directly to native mpv properties.',
+  '硬件解码': 'Hardware decoding', '关闭': 'Off', '自动': 'Auto',
+  '自动（安全）': 'Auto (safe)', 'gpu-next（推荐）': 'gpu-next (recommended)',
+  '视频输出': 'Video output', '保持宽高比': 'Keep aspect ratio',
+  '开启反交错': 'Enable deinterlacing', '截图格式': 'Screenshot format',
+  '音频输出与响度处理。': 'Audio output and loudness processing.',
+  '音频设备': 'Audio device', 'auto 表示使用系统默认设备；也可填 mpv 设备名':
+    'auto uses the system default device; mpv device names are also accepted',
+  '声道数': 'Channels', '立体声': 'Stereo', '响度归一化': 'Volume normalization',
+  '对音量较小的片源自动增益': 'Boost quiet sources automatically',
+  '字幕自动加载规则与默认样式，可通过 mpv.conf 进一步定制。':
+    'Subtitle auto-load rules and default styling; further customization is available in mpv.conf.',
+  '自动加载外置字幕': 'Auto-load external subtitles', '优先语言': 'Preferred languages',
+  '例如 zh,en,chi,eng': 'e.g. zh,en,chi,eng', '字幕编码': 'Subtitle encoding',
+  '自动探测': 'Auto detect', '字幕字号': 'Subtitle font size',
+  '字幕颜色': 'Subtitle color', '描边颜色': 'Outline color',
+  '播放器外观与交互方式。': 'Player appearance and interaction.',
+  '主题强调色': 'Accent color', '窗口模式显示 mpv 原生 OSC': 'Show native mpv OSC in windowed mode',
+  '关闭时使用播放器自带控制栏；全屏时始终启用原生 OSC':
+    'When off, the built-in control bar is used; native OSC is always enabled in fullscreen',
+  '播放时自动隐藏鼠标': 'Hide cursor while playing', '显示底部状态栏': 'Show status bar',
+  '插件与配置': 'Plugins & Config',
+  '这里直接读写 mpv 原生配置文件。把别人做的 .lua / .js 插件放进配置目录的 scripts/ 文件夹后重启播放器即可生效；启用/停用也需要重启。修改配置后点击「保存并应用」，播放时按 ':
+    'Edit native mpv config files directly. Drop third-party .lua / .js plugins into the scripts folder and restart. Enable/disable also requires a restart. Click Save & Apply after editing; during playback press ',
+  'mpv 配置目录': 'mpv config directory', '打开配置目录': 'Open config folder',
+  '存放 mpv.conf、input.conf、scripts/、script-opts/':
+    'Contains mpv.conf, input.conf, scripts/, script-opts/',
+  '截图目录': 'Screenshot folder', 'mpv 截图保存位置': 'Where mpv saves screenshots',
+  '打开截图目录': 'Open screenshot folder', '选择截图目录': 'Choose screenshot folder',
+  '附加 mpv 启动参数': 'Extra mpv launch arguments', '空格分隔，重启播放器后生效':
+    'Space separated; takes effect after restart',
+  '脚本插件': 'Script plugins', '重新载入': 'Reload',
+  '暂无脚本。把 .lua / .js 文件放入配置目录的 scripts/ 文件夹即可。':
+    'No scripts. Put .lua / .js files into the config scripts folder.',
+  'mpv.conf': 'mpv.conf', 'input.conf（快捷键绑定）': 'input.conf (key bindings)',
+  '可重新载入 input.conf。': 'can reload input.conf.',
+  '关于 MPC-Q': 'About MPC-Q', '基于 mpv 的现代播放器': 'A modern mpv-based player',
+  '应用版本': 'Application version', 'mpv 版本': 'mpv version',
+  '保留 mpv 原生脚本、着色器、input.conf 与全部播放能力。':
+    'Native mpv scripts, shaders, input.conf and all playback capabilities are preserved.',
+  '界面与 mpv 内核通过 JSON IPC 通信，插件无需任何适配。':
+    'The UI talks to the mpv core over JSON IPC; plugins need no adaptation.',
+  '设置已保存': 'Settings saved', '已恢复默认设置': 'Settings reset to defaults',
+  '确定恢复所有设置为默认值？': 'Reset all settings to defaults?',
+  '已请求 mpv 重新载入配置': 'Requested mpv reload its config',
+
+  // 右键菜单
+  '打开文件…\tCtrl+O': 'Open file…\tCtrl+O',
+  '添加文件到播放列表…\tCtrl+Shift+O': 'Add files to playlist…\tCtrl+Shift+O',
+  '打开 mpv 配置目录': 'Open mpv config folder',
+  '退出\tCtrl+Q': 'Quit\tCtrl+Q',
+  '播放\tSpace': 'Play\tSpace', '暂停\tSpace': 'Pause\tSpace',
+  '上一个\tP': 'Previous\tP', '下一个\tN': 'Next\tN',
+  '全屏\tF': 'Fullscreen\tF', '静音\tM': 'Mute\tM',
+  '音量 +5': 'Volume +5', '音量 -5': 'Volume -5',
+  '前进 10 秒': 'Forward 10s', '后退 10 秒': 'Back 10s',
+  '前进 60 秒': 'Forward 60s', '后退 60 秒': 'Back 60s',
+  '逐帧前进': 'Frame step', '逐帧后退': 'Frame back step',
+  '画面比例': 'Aspect ratio', '旋转画面': 'Rotate video',
+  '亮度 +5': 'Brightness +5', '亮度 -5': 'Brightness -5',
+  '对比度 +5': 'Contrast +5', '对比度 -5': 'Contrast -5',
+  '饱和度 +5': 'Saturation +5', '饱和度 -5': 'Saturation -5',
+  '截图（含字幕）\tS': 'Screenshot (with subtitles)\tS',
+  '截图（不含字幕）': 'Screenshot (video only)',
+  '字幕轨道': 'Subtitle track', '加载外部字幕…': 'Load external subtitle…',
+  '字幕延迟 +0.1 秒': 'Subtitle delay +0.1s', '字幕延迟 -0.1 秒': 'Subtitle delay -0.1s',
+  '音频延迟 +0.1 秒': 'Audio delay +0.1s', '音频延迟 -0.1 秒': 'Audio delay -0.1s',
+  '开/关弹幕\tCtrl+D': 'Toggle danmaku\tCtrl+D',
+  '加载 XML 弹幕文件…': 'Load XML danmaku file…',
+  '开启弹幕 (Ctrl+D)': 'Turn danmaku on (Ctrl+D)',
+  '关闭弹幕 (Ctrl+D)': 'Turn danmaku off (Ctrl+D)',
+  '偏好设置…\tCtrl+,': 'Preferences…\tCtrl+,',
+  '重新加载 mpv 配置': 'Reload mpv config',
+  'mpv 配置已重新加载': 'mpv config reloaded',
+  '已重新打开最近播放的视频': 'Reopened the recent video',
+  '没有可重新播放的最近视频': 'No recent video to replay',
+  '添加文件': 'Add files', '显示状态栏': 'Show status bar',
+  '播放区右键菜单：文件、播放、画面、音频、字幕、设置等全部功能集中于此。':
+    'Right-click the video for file, playback, video, audio, subtitle and settings commands.',
+  '文件、播放、画面、音频、字幕、设置等全部功能都可在画面上右键调用。':
+    'All file, playback, video, audio, subtitle and settings commands are available from the video context menu.'
+};
+
+const PREFIX_KEYS = Object.keys(EN).filter(k => /[:：（(]$/.test(k)).sort((a, b) => b.length - a.length);
+
+let current = 'zh-CN';
+try { current = localStorage.getItem('mpcq.language') || 'zh-CN'; } catch (e) { /* ignore */ }
+
+function translateString(value) {
+  if (current === 'zh-CN' || typeof value !== 'string' || !value) return value;
+  if (EN[value] !== undefined) return EN[value];
+  const trimmed = value.trim();
+  if (EN[trimmed] !== undefined) {
+    const at = value.indexOf(trimmed);
+    return value.slice(0, at) + EN[trimmed] + value.slice(at + trimmed.length);
+  }
+  for (const key of PREFIX_KEYS) {
+    if (trimmed.startsWith(key)) return value.replace(key, EN[key]);
+  }
+  return value;
+}
+
+function applyI18n(root) {
+  if (!root || !document.createTreeWalker) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const tag = node.parentElement && node.parentElement.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE') return NodeFilter.FILTER_REJECT;
+      return node.nodeValue && node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    }
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    if (node.__i18nOriginal === undefined) node.__i18nOriginal = node.nodeValue;
+    const next = translateString(node.__i18nOriginal);
+    if (next !== node.nodeValue) node.nodeValue = next;
+  }
+  if (root.querySelectorAll) {
+    for (const el of root.querySelectorAll('*')) {
+      if (!el.__i18nAttrs) el.__i18nAttrs = {};
+      for (const attr of ['title', 'placeholder', 'aria-label']) {
+        const original = el.__i18nAttrs[attr] === undefined ? el.getAttribute(attr) : el.__i18nAttrs[attr];
+        if (original === null || original === undefined) continue;
+        el.__i18nAttrs[attr] = original;
+        const next = translateString(original);
+        // 必须和当前 DOM 属性比较；切回中文时 next 与原文相同，但当前仍是英文。
+        if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+      }
+    }
+  }
+}
+
+function setLanguage(lang, persist) {
+  current = lang === 'en-US' ? 'en-US' : 'zh-CN';
+  if (persist !== false) {
+    try { localStorage.setItem('mpcq.language', current); } catch (e) { /* ignore */ }
+  }
+  document.documentElement.lang = current;
+  applyI18n(document);
+  window.dispatchEvent(new CustomEvent('mpcq:languagechange', { detail: { language: current } }));
+}
+
+window.i18n = {
+  get language() { return current; },
+  setLanguage,
+  apply: applyI18n,
+  t: key => translateString(key)
+};
+window.t = key => translateString(key);
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => applyI18n(document));
+} else {
+  applyI18n(document);
+}
+
+const observer = new MutationObserver(mutations => {
+  for (const m of mutations) {
+    if (m.type === 'childList') {
+      for (const node of m.addedNodes) {
+        if (node.nodeType === 1 || node.nodeType === 3) applyI18n(node.nodeType === 3 ? node.parentElement : node);
+      }
+    } else if (m.type === 'characterData' && m.target.nodeType === 3) {
+      applyI18n(m.target.parentElement);
+    }
+  }
+});
+observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });

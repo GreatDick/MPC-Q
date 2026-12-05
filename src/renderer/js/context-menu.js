@@ -1,0 +1,229 @@
+'use strict';
+/** 播放区右键菜单：文件、播放、画面、音频、字幕、设置等全部功能集中于此。 */
+class ContextMenu {
+  constructor(api, player, helpers) {
+    this.api = api;
+    this.player = player;
+    this.h = helpers;
+    api.onContextMenu(pos => this.open(pos));
+    api.onContextAction(id => this.run(id));
+  }
+
+  get s() { return this.player.state || {}; }
+  sep() { return { type: 'separator' }; }
+  // 原生菜单不走 DOM，必须在构造时翻译文案。
+  item(label, id, enabled = true) { return { label: window.t(label), id, enabled }; }
+  check(label, id, checked, enabled = true) { return { label: window.t(label), id, type: 'checkbox', checked, enabled }; }
+  radio(label, id, checked, enabled = true) { return { label: window.t(label), id, type: 'radio', checked, enabled }; }
+  sub(label, items, enabled = true) { return { label: window.t(label), type: 'submenu', items, enabled }; }
+
+  open(pos) {
+    if (window.__mpcqNoPopup) return; // 端到端测试用：只验证事件与菜单内容，不真的弹菜单
+    this.api.showContextMenu({ items: this.build(pos), x: pos && pos.x, y: pos && pos.y });
+  }
+
+  build(pos) {
+    const s = this.s;
+    const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v)) ? v : fallback;
+    const hasMedia = !!s['media-title'];
+    const tracks = Array.isArray(s['track-list']) ? s['track-list'] : [];
+
+    const audioTracks = tracks.filter(t => t.type === 'audio').map(t =>
+      this.radio(`${t.id}. ${t.title || t.lang || window.t('音轨') + ' ' + t.id}${t.default ? window.t('（默认）') : ''}`,
+        `aid:${t.id}`, String(num(s.aid, 1)) === String(t.id)));
+    audioTracks.push(this.radio('禁用音频', 'aid:no', s.aid === 'no' || s.aid === false));
+    const subTracks = tracks.filter(t => t.type === 'sub').map(t =>
+      this.radio(`${t.id}. ${t.title || t.lang || window.t('字幕') + ' ' + t.id}${t.default ? window.t('（默认）') : ''}`,
+        `sid:${t.id}`, String(num(s.sid, 1)) === String(t.id)));
+    subTracks.push(this.radio('关闭字幕', 'sid:no', s.sid === 'no' || s.sid === false));
+
+    const speed = num(s.speed, 1);
+    const loopFile = s['loop-file'];
+    const loopPlaylist = s['loop-playlist'];
+    const loopMode = (loopFile === 'inf' || loopFile === true) ? 'file'
+      : (loopPlaylist === 'inf' || loopPlaylist === true) ? 'playlist' : 'off';
+    const aspectOverride = s['video-aspect-override'];
+    const rotate = num(s['video-rotate'], 0);
+    const hwdec = s['hwdec-current'] || s.hwdec || 'no';
+    const playing = hasMedia;
+
+    const items = [
+      this.sub('文件', [
+        this.item('打开文件…\tCtrl+O', 'open'),
+        this.item('添加文件到播放列表…\tCtrl+Shift+O', 'open-folder'),
+        this.item('重新播放最近视频', 'replay-recent'),
+        this.sep(),
+        this.check('显示播放列表', 'playlist-toggle', !document.getElementById('playlist-panel').classList.contains('hidden')),
+        this.item('打开 mpv 配置目录', 'config-dir'),
+        this.item('打开截图目录', 'screenshot-dir'),
+        this.sep(),
+        this.item('退出\tCtrl+Q', 'quit')
+      ]),
+
+      this.sub('播放', [
+        this.item(s.pause ? '播放\tSpace' : '暂停\tSpace', 'toggle-pause', playing),
+        this.item('停止', 'stop', playing),
+        this.item('上一个\tP', 'prev', playing),
+        this.item('下一个\tN', 'next', playing),
+        this.sep(),
+        this.item('后退 60 秒', 'seek:-60', playing),
+        this.item('后退 10 秒', 'seek:-10', playing),
+        this.item('前进 10 秒', 'seek:10', playing),
+        this.item('前进 60 秒', 'seek:60', playing),
+        this.sep(),
+        this.sub('播放速度', [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map(v =>
+          this.radio(`${v}×`, `speed:${v}`, Math.abs(speed - v) < 0.01), playing)),
+        this.sub('循环模式', [
+          this.radio('不循环', 'loop:off', loopMode === 'off'),
+          this.radio('单文件循环', 'loop:file', loopMode === 'file'),
+          this.radio('列表循环', 'loop:playlist', loopMode === 'playlist')
+        ]),
+        this.sep(),
+        this.item('逐帧前进', 'frame-step', playing),
+        this.item('逐帧后退', 'frame-back-step', playing)
+      ]),
+
+      this.sub('画面', [
+        this.check('全屏\tF', 'fullscreen', !!s.fullscreen),
+        this.sep(),
+        this.sub('截图', [
+          this.item('截图（不含字幕）\tS', 'screenshot:video', playing),
+          this.item('截图（含字幕）', 'screenshot:subtitles', playing)
+        ]),
+        this.item('打开截图目录', 'screenshot-dir'),
+        this.sep(),
+        this.sub('画面比例', [
+          this.radio('自动', 'aspect:-1', aspectOverride === undefined || aspectOverride === null || aspectOverride === -1 || aspectOverride === 'auto'),
+          this.radio('4:3', 'aspect:1.333333', String(aspectOverride) === '1.333333'),
+          this.radio('16:9', 'aspect:1.777778', String(aspectOverride) === '1.777778'),
+          this.radio('16:10', 'aspect:1.6', String(aspectOverride) === '1.6'),
+          this.radio('1:1', 'aspect:1', String(aspectOverride) === '1'),
+          this.radio('2.35:1', 'aspect:2.35', String(aspectOverride) === '2.35')
+        ], playing),
+        this.sub('旋转画面', [0, 90, 180, 270].map(v => this.radio(`${v}°`, `rotate:${v}`, rotate === v)), playing),
+        this.sub('硬件解码', ['no', 'auto', 'auto-safe', 'd3d11va', 'nvdec'].map(v =>
+          this.radio(v === 'no' ? '关闭' : v, `hwdec:${v}`, String(hwdec) === v))),
+        this.sep(),
+        this.sub('画面调节', [
+          this.item('亮度 +5', 'adjust:brightness:5', playing),
+          this.item('亮度 -5', 'adjust:brightness:-5', playing),
+          this.item('对比度 +5', 'adjust:contrast:5', playing),
+          this.item('对比度 -5', 'adjust:contrast:-5', playing),
+          this.item('饱和度 +5', 'adjust:saturation:5', playing),
+          this.item('饱和度 -5', 'adjust:saturation:-5', playing)
+        ])
+      ]),
+
+      this.sub('音频', [
+        this.sub('音频轨道', audioTracks, playing),
+        this.sep(),
+        this.item('音量 +5', 'volume:5'),
+        this.item('音量 -5', 'volume:-5'),
+        this.check('静音\tM', 'mute', !!s.mute),
+        this.sep(),
+        this.item('音频延迟 +0.1 秒', 'audio-delay:0.1', playing),
+        this.item('音频延迟 -0.1 秒', 'audio-delay:-0.1', playing)
+      ]),
+
+      this.sub('字幕', [
+        this.sub('字幕轨道', subTracks, playing),
+        this.item('加载外部字幕…', 'sub-add', playing),
+        this.sep(),
+        this.sub('B站 XML 弹幕', [
+          this.item('开/关弹幕\tCtrl+D', 'danmaku:toggle', playing),
+          this.item('加载 XML 弹幕文件…', 'danmaku:load', playing),
+          this.item('关闭弹幕', 'danmaku:off', playing)
+        ], playing),
+        this.sep(),
+        this.item('字幕延迟 +0.1 秒', 'sub-delay:0.1', playing),
+        this.item('字幕延迟 -0.1 秒', 'sub-delay:-0.1', playing)
+      ]),
+
+      this.sep(),
+      // 偏好设置与“插件与 mpv 配置”原本打开的是同一个设置窗口，只保留一个入口。
+      this.item('偏好设置…\tCtrl+,', 'settings'),
+      this.item('重新加载 mpv 配置', 'reload-config'),
+      this.check('显示状态栏', 'statusbar', document.getElementById('statusbar').style.display !== 'none'),
+      this.sep(),
+      this.item('关于 MPC-Q', 'about')
+    ];
+
+    return items;
+  }
+
+  async run(id) {
+    if (!id) return;
+    const api = this.api;
+    const mpv = (cmd, args) => api.mpv(cmd, args || []);
+
+    if (id === 'replay-recent') {
+      const ok = await api.replayRecent();
+      return this.h.toast(ok ? '已重新打开最近播放的视频' : '没有可重新播放的最近视频');
+    }
+    if (id === 'open') return this.h.openDialog(false);
+    if (id === 'open-folder') return this.h.openDialog(true);
+    if (id === 'playlist-toggle') return this.h.togglePlaylist();
+    if (id === 'config-dir') return api.openPath('config');
+    if (id === 'screenshot-dir') return api.openPath('screenshots');
+    if (id === 'quit') return api.windowAction('close');
+    if (id === 'about') return this.h.showAbout();
+    if (id === 'settings') return this.h.settings.open();
+    if (id === 'settings:advanced') return this.h.settings.open('advanced');
+    if (id === 'statusbar') return this.h.setStatusBar(document.getElementById('statusbar').style.display === 'none');
+    if (id === 'reload-config') {
+      await api.reloadConfig();
+      return this.h.toast('mpv 配置已重新加载');
+    }
+
+    if (id === 'toggle-pause') return mpv('cycle', ['pause']);
+    if (id === 'stop') return this.h.stop();
+    if (id === 'prev') return mpv('playlist-prev', ['force']);
+    if (id === 'next') return mpv('playlist-next', ['force']);
+    if (id === 'playlist-clear') return this.h.clearPlaylist();
+    if (id === 'fullscreen') return this.h.player.fullscreen();
+    if (id === 'mute') return mpv('cycle', ['mute']);
+    if (id === 'frame-step') return mpv('frame-step');
+    if (id === 'frame-back-step') return mpv('frame-back-step');
+
+    if (id.startsWith('seek:')) return mpv('seek', [Number(id.slice(5)), 'relative', 'exact']);
+    if (id.startsWith('speed:')) return mpv('set_property', ['speed', Number(id.slice(6))]);
+    if (id.startsWith('loop:')) {
+      const mode = id.slice(5);
+      await mpv('set_property', ['loop-file', mode === 'file' ? 'inf' : 'no']);
+      return mpv('set_property', ['loop-playlist', mode === 'playlist' ? 'inf' : 'no']);
+    }
+    if (id.startsWith('screenshot:')) return mpv('screenshot', [id.slice(11)]);
+    if (id.startsWith('aspect:')) return mpv('set_property', ['video-aspect-override', Number(id.slice(7))]);
+    if (id.startsWith('rotate:')) return mpv('set_property', ['video-rotate', Number(id.slice(7))]);
+    if (id.startsWith('hwdec:')) return mpv('set_property', ['hwdec', id.slice(6)]);
+    if (id.startsWith('volume:')) return mpv('add', ['volume', Number(id.slice(7))]);
+    if (id.startsWith('adjust:')) {
+      const [, prop, delta] = id.split(':');
+      return mpv('add', [prop, Number(delta)]);
+    }
+    if (id.startsWith('audio-delay:')) return mpv('add', ['audio-delay', Number(id.slice(12))]);
+    if (id.startsWith('sub-delay:')) return mpv('add', ['sub-delay', Number(id.slice(10))]);
+    if (id.startsWith('aid:')) return mpv('set_property', ['aid', id.slice(4) === 'no' ? 'no' : Number(id.slice(4))]);
+    if (id.startsWith('sid:')) return mpv('set_property', ['sid', id.slice(4) === 'no' ? 'no' : Number(id.slice(4))]);
+    if (id === 'sub-add') {
+      const files = await api.openFileDialog();
+      if (files.length) {
+        await mpv('sub-add', [files[0], 'select']);
+        this.h.toast('已加载字幕');
+      }
+      return;
+    }
+    if (id === 'danmaku:toggle') return mpv('script-message-to', ['danmaku_xml', 'toggle']);
+    if (id === 'danmaku:off') return mpv('script-message-to', ['danmaku_xml', 'off']);
+    if (id === 'danmaku:load') {
+      const files = await api.openFileDialog();
+      if (files.length) {
+        await mpv('script-message-to', ['danmaku_xml', 'load', files[0]]);
+        this.h.toast('已加载 XML 弹幕');
+      }
+      return;
+    }
+  }
+}
+
+window.ContextMenu = ContextMenu;

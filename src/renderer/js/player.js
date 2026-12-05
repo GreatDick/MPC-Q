@@ -1,0 +1,212 @@
+'use strict';
+/** 播放器状态与 mpv 交互封装。 */
+class PlayerController {
+  constructor(api) {
+    this.api = api;
+    this.state = {
+      'time-pos': 0, duration: 0, pause: true, volume: 80, mute: false,
+      'media-title': '', playlist: [], 'playlist-pos': -1, fullscreen: false,
+      speed: 1, 'track-list': [], 'video-params': {}, 'audio-params': {},
+      'hwdec-current': 'no', 'core-idle': true
+    };
+    this.seeking = false;
+    this.resumePos = 0;
+    this.onStateChange = null;
+    this.onPlaylistChange = null;
+    this.onFileLoaded = null;
+    this.onEnded = null;
+    this.onResumePrompt = null;
+
+    this.el = {
+      play: document.getElementById('btn-play'),
+      playIcon: document.querySelector('#btn-play .i-play'),
+      pauseIcon: document.querySelector('#btn-play .i-pause'),
+      muteIcon: document.querySelector('#btn-mute .i-vol'),
+      mutedIcon: document.querySelector('#btn-mute .i-muted'),
+      seek: document.getElementById('seekbar'),
+      volume: document.getElementById('volume'),
+      timeCurrent: document.getElementById('time-current'),
+      timeTotal: document.getElementById('time-total'),
+      mediaTitle: document.getElementById('media-title'),
+      windowTitle: document.getElementById('window-title'),
+      glow: document.getElementById('progress-glow'),
+      buffered: document.getElementById('buffered'),
+      statusState: document.getElementById('status-state'),
+      statusRes: document.getElementById('status-resolution'),
+      statusFps: document.getElementById('status-fps'),
+      statusTime: document.getElementById('status-time'),
+      centerHint: document.getElementById('center-hint'),
+      toast: document.getElementById('osd-toast')
+    };
+    this.bindEvents();
+  }
+
+  bindEvents() {
+    this.api.onMpvEvent((type, data) => this.handleEvent(type, data));
+
+    this.el.play.addEventListener('click', () => this.togglePause());
+    document.getElementById('btn-replay').addEventListener('click', async () => {
+      const ok = await this.api.replayRecent();
+      if (ok) {
+        this.showToast('已重新打开最近播放的视频');
+        this.el.centerHint.classList.add('dim');
+      } else {
+        this.showToast('没有可重新播放的最近视频');
+      }
+    });
+    document.getElementById('btn-prev').addEventListener('click', () => this.api.mpv('playlist-prev', ['force']));
+    document.getElementById('btn-next').addEventListener('click', () => this.api.mpv('playlist-next', ['force']));
+    document.getElementById('btn-stop').addEventListener('click', () => this.stop());
+    document.getElementById('btn-mute').addEventListener('click', () => this.toggleMute());
+    document.getElementById('btn-danmaku').addEventListener('click', () => {
+      this.api.mpv('script-message-to', ['danmaku_xml', 'toggle'])
+        .then(() => this.showToast('弹幕开关已切换'))
+        .catch(() => this.showToast('弹幕插件未启用'));
+    });
+
+    this.el.seek.addEventListener('input', () => {
+      this.seeking = true;
+      const pct = Number(this.el.seek.value) / 1000;
+      const t = pct * (this.state.duration || 0);
+      this.updateTime(t, this.state.duration);
+      this.el.glow.style.width = `${pct * 100}%`;
+    });
+    this.el.seek.addEventListener('change', () => {
+      const pct = Number(this.el.seek.value) / 1000;
+      this.api.mpv('seek', [pct * (this.state.duration || 0), 'absolute', 'exact']);
+      this.seeking = false;
+    });
+
+    this.el.volume.addEventListener('input', () => {
+      const v = Number(this.el.volume.value);
+      this.state.volume = v;
+      this.api.mpv('set_property', ['volume', v]);
+    });
+
+    document.getElementById('resume-yes').addEventListener('click', () => {
+      if (window.__mpcqPanels) window.__mpcqPanels.hideAll();
+      this.api.mpv('seek', [this.resumePos, 'absolute', 'exact']);
+    });
+    document.getElementById('resume-no').addEventListener('click', () => {
+      if (window.__mpcqPanels) window.__mpcqPanels.hideAll();
+      this.api.mpv('seek', [0, 'absolute', 'exact']);
+    });
+  }
+
+  handleEvent(type, data) {
+    if (type === 'property') {
+      const { name, value } = data;
+      this.state[name] = value;
+      this.render();
+      if (name === 'secondary-sid' || name === 'track-list') this.updateDanmakuState();
+      if (name === 'playlist') this.onPlaylistChange && this.onPlaylistChange(value);
+      if (name === 'playlist-pos') this.onPlaylistChange && this.onPlaylistChange(this.state.playlist);
+    } else if (type === 'file-loaded') {
+      this.onFileLoaded && this.onFileLoaded(data);
+      this.el.centerHint.classList.add('dim');
+      this.api.videoVisibility(true);
+      this.showToast('已载入: ' + (data.path ? data.path.split(/[\\/]/).pop() : '媒体'));
+    } else if (type === 'file-ended') {
+      this.onEnded && this.onEnded(data);
+      this.el.centerHint.classList.remove('dim');
+      this.api.videoVisibility(false);
+    } else if (type === 'resume-prompt') {
+      this.resumePos = data.position;
+      // 提示在独立浮层窗口显示，视频画面继续保持可见。
+      this.api.overlayShow('resume', { text: formatTime(data.position) });
+    } else if (type === 'fullscreen-changed') {
+      this.state.fullscreen = data;
+      document.body.classList.toggle('fullscreen', data);
+      // 全屏时启用 mpv 原生 OSC，窗口模式使用本播放器控制栏。
+      this.api.mpv('set_property', ['osc', data ? 'yes' : 'no']);
+      // 隐藏/显示控制栏由 CSS 处理，但原生视频容器需要重新布局。
+      this.api.mpv('set_property', ['keepaspect', 'yes']);
+      setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+    } else if (type === 'playlist-changed') {
+      if (Array.isArray(data)) this.state.playlist = data;
+      this.onPlaylistChange && this.onPlaylistChange(this.state.playlist);
+    } else if (type === 'mpv-exited') {
+      this.showToast('mpv 进程已退出');
+    }
+  }
+
+  render() {
+    const s = this.state;
+    const dur = typeof s.duration === 'number' && s.duration > 0 ? s.duration : 0;
+    const pos = typeof s['time-pos'] === 'number' ? s['time-pos'] : 0;
+    if (!this.seeking) {
+      const pct = dur ? Math.max(0, Math.min(1, pos / dur)) : 0;
+      this.el.seek.value = String(Math.round(pct * 1000));
+      this.el.glow.style.width = `${pct * 100}%`;
+    }
+    this.updateTime(pos, dur);
+    this.el.statusTime.textContent = `${formatTime(pos)} / ${formatTime(dur)}`;
+
+    const isPaused = !!s.pause;
+    this.el.playIcon.classList.toggle('hidden', !isPaused);
+    this.el.pauseIcon.classList.toggle('hidden', isPaused);
+    this.el.statusState.textContent = isPaused ? (dur ? '已暂停' : '就绪') : '播放中';
+    this.el.statusState.style.color = isPaused ? '' : 'var(--accent)';
+
+    this.el.volume.value = String(Math.round(s.volume || 0));
+    const muted = !!s.mute;
+    this.el.muteIcon.classList.toggle('hidden', muted);
+    this.el.mutedIcon.classList.toggle('hidden', !muted);
+
+    const title = s['media-title'] || (dur ? '正在播放' : 'MPC-Q');
+    this.el.mediaTitle.textContent = title;
+    this.el.windowTitle.textContent = title;
+
+    const vp = s['video-params'] || {};
+    if (vp.w && vp.h) {
+      this.el.statusRes.textContent = `${vp.w}×${vp.h}`;
+      this.el.statusFps.textContent = vp['aspect'] ? `sar ${vp.aspect}` : '';
+    }
+  }
+
+  updateTime(pos, dur) {
+    this.el.timeCurrent.textContent = formatTime(pos);
+    this.el.timeTotal.textContent = formatTime(dur);
+  }
+
+  showToast(text, ms = 2200) {
+    // 提示显示在独立浮层窗口，避免被 mpv 原生视频窗口遮挡。
+    this.api.overlayShow('toast', { text, ms });
+  }
+
+  togglePause() { this.api.mpv('cycle', ['pause']); }
+  toggleMute() { this.api.mpv('cycle', ['mute']); }
+  stop() {
+    this.api.mpv('playlist-remove', ['current']).then(() => {
+      this.state.playlist = [];
+      this.onPlaylistChange && this.onPlaylistChange([]);
+    });
+  }
+  updateDanmakuState() {
+    const btn = document.getElementById('btn-danmaku');
+    if (!btn) return;
+    const tracks = this.state['track-list'] || [];
+    const sid = this.state['secondary-sid'];
+    const active = tracks.some(t => t.type === 'sub' && /弹幕|danmaku/i.test(t.title || '') && String(t.id) === String(sid));
+    btn.classList.toggle('active', active);
+    btn.title = active ? '关闭弹幕 (Ctrl+D)' : '开启弹幕 (Ctrl+D)';
+  }
+
+  fullscreen() { window.mpcq.windowAction('fullscreen'); }
+  screenshot() {
+    this.api.mpv('screenshot', ['video']).then(() => this.showToast('截图已保存'));
+  }
+}
+
+function formatTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+  const s = Math.floor(seconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const p = n => String(n).padStart(2, '0');
+  return h > 0 ? `${p(h)}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
+}
+
+window.PlayerController = PlayerController;
+window.formatTime = formatTime;

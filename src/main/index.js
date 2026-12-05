@@ -1,0 +1,633 @@
+'use strict';
+/** MPC-Q 主进程。 */
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { MpvController, SUPPORTED_MEDIA, URL_RE } = require('./mpv-controller');
+const { ConfigManager } = require('./config');
+const { VideoContainer, cursorScreenPos } = require('./win32');
+
+const isDev = process.argv.includes('--dev');
+let mainWindow = null;
+let overlayWindow = null;
+let settingsWindow = null;
+let videoContainer = null;
+let mpv = null;
+let config = null;
+let initialFiles = [];
+let currentFile = '';
+let videoRect = null; // 渲染进程上报的 #video-area 实际位置（CSS 像素）
+
+const TOP_BAR = 44;
+const BOTTOM_BAR = 78;
+const STATUS_BAR = 26;
+
+// ---------- 单实例 ----------
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    const files = argv.filter(a => isMedia(a) && !a.startsWith('--'));
+    if (files.length && mainWindow) {
+      openFiles(files);
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
+function isMedia(arg) {
+  return typeof arg === 'string' && !arg.startsWith('--') &&
+    (URL_RE.test(arg) || SUPPORTED_MEDIA.test(path.extname(arg)));
+}
+
+function platformMpv() {
+  // 仅供测试：允许显式指定 mpv 可执行文件（例如验证 32 位外壳时借用另一架构的 mpv）。
+  if (process.env.MPCQ_MPV_EXE && fs.existsSync(process.env.MPCQ_MPV_EXE)) {
+    return process.env.MPCQ_MPV_EXE;
+  }
+  const arch = process.arch === 'ia32' ? 'ia32' : 'x64';
+  const base = app.isPackaged
+    ? path.join(process.resourcesPath, 'mpv')
+    : path.join(__dirname, '..', '..', 'vendor', 'mpv', arch);
+  return path.join(base, 'mpv.exe');
+}
+
+function hwndToString(handle) {
+  if (Buffer.isBuffer(handle)) {
+    const value = process.arch === 'x64'
+      ? handle.readBigUInt64LE(0)
+      : BigInt(handle.readUInt32LE(0));
+    return value.toString(10);
+  }
+  return BigInt(handle).toString(10);
+}
+
+function safeWindowBounds(b) {
+  const fallback = { width: 1280, height: 760 };
+  if (!b || !Number.isFinite(b.width) || !Number.isFinite(b.height) || b.width < 400 || b.height < 300) return fallback;
+  const displays = screen.getAllDisplays();
+  const fits = displays.some(d => {
+    const wa = d.workArea;
+    return b.x >= wa.x - 8 && b.y >= wa.y - 8 &&
+      b.x + b.width <= wa.x + wa.width + 8 && b.y + b.height <= wa.y + wa.height + 8;
+  });
+  // 越界、负坐标或记录时处于最大化/全屏的尺寸一律丢弃，防止启动时铺满整块屏幕。
+  return fits ? { x: b.x, y: b.y, width: b.width, height: b.height } : fallback;
+}
+
+function createWindow() {
+  const saved = config.get('general');
+  const bounds = safeWindowBounds(saved.windowBounds);
+  mainWindow = new BrowserWindow({
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
+    minWidth: 640,
+    minHeight: 420,
+    frame: false,
+    backgroundColor: '#0E0E12',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: false
+    }
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    layoutVideo();
+  });
+
+  // 窗口移动/缩放时合并布局更新，避免原生视频子窗口反复重排导致界面抖动。
+  let layoutTimer = null;
+  const scheduleLayout = () => {
+    if (layoutTimer) clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(() => { layoutTimer = null; layoutVideo(); }, 32);
+  };
+  mainWindow.on('resize', scheduleLayout);
+  mainWindow.on('move', scheduleLayout);
+  mainWindow.on('enter-full-screen', () => { scheduleLayout(); notifyUI('fullscreen-changed', true); });
+  mainWindow.on('leave-full-screen', () => { scheduleLayout(); notifyUI('fullscreen-changed', false); });
+  mainWindow.on('close', () => {
+    if (config.get('general').rememberWindow && !mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
+      config.save({ general: { windowBounds: safeWindowBounds(mainWindow.getBounds()) } });
+    }
+  });
+  mainWindow.on('closed', () => { mainWindow = null; });
+
+  // 原生拖放文件由 renderer 通过 preload 传给主进程。
+  mainWindow.webContents.on('will-navigate', e => e.preventDefault());
+
+  initMpv();
+  buildMenu();
+}
+
+/** 独立设置窗口：普通窗口（不置顶、不透明），原生下拉框/文件对话框与键盘输入完全可靠。 */
+function openSettingsWindow(section) {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.show();
+    settingsWindow.focus();
+    settingsWindow.webContents.send('settings:section', section);
+    return true;
+  }
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+  const width = 900;
+  const height = 660;
+  settingsWindow = new BrowserWindow({
+    width: Math.min(width, screen.getPrimaryDisplay().workArea.width - 40),
+    height: Math.min(height, screen.getPrimaryDisplay().workArea.height - 40),
+    x: parent ? Math.max(0, Math.round(parent.x + (parent.width - width) / 2)) : undefined,
+    y: parent ? Math.max(0, Math.round(parent.y + (parent.height - height) / 2)) : undefined,
+    minWidth: 720,
+    minHeight: 520,
+    title: '设置 — MPC-Q',
+    backgroundColor: '#101015',
+    show: false,
+    // 与主窗口一致使用无边框窗口：只有设置页内一个 ✕，不再出现原生标题栏 × + 页面 × 两组按钮。
+    frame: false,
+    // 不显示原生白色菜单栏；设置窗口只保留自己的深色标题栏与设置内容。
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  settingsWindow.loadFile(path.join(__dirname, '..', 'renderer', 'settings.html'));
+  settingsWindow.once('ready-to-show', () => {
+    if (!settingsWindow || settingsWindow.isDestroyed()) return;
+    settingsWindow.setMenuBarVisibility(false);
+    settingsWindow.show();
+    settingsWindow.focus();
+    if (section) settingsWindow.webContents.send('settings:section', section);
+  });
+  settingsWindow.on('closed', () => {
+    settingsWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+  });
+  return true;
+}
+
+function closeSettingsWindow() {
+  if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+  return true;
+}
+
+function scaleFactor() {
+  if (!mainWindow) return 1;
+  try {
+    const display = screen.getDisplayMatching(mainWindow.getBounds());
+    return display ? display.scaleFactor : 1;
+  } catch (e) { return 1; }
+}
+
+function layoutVideo() {
+  if (!mainWindow || !videoContainer) return;
+  const [w, h] = mainWindow.getContentSize();
+  const s = scaleFactor();
+  const full = mainWindow.isFullScreen();
+  const top = full ? 0 : TOP_BAR;
+  const bottom = full ? 0 : BOTTOM_BAR + (config.get('interface').showStatusBar ? STATUS_BAR : 0);
+
+  // 优先使用渲染进程实测的视频区矩形：CSS 高度、状态栏开关、DPI 都不会出现偏差。
+  let x = 0;
+  let y = top;
+  let vw = w;
+  let vh = h - top - bottom;
+  if (!full && videoRect && Number.isFinite(videoRect.width) && Number.isFinite(videoRect.height)) {
+    x = videoRect.x;
+    y = videoRect.y;
+    vw = videoRect.width;
+    vh = videoRect.height;
+  }
+
+  videoContainer.move({
+    x: Math.round(x * s),
+    y: Math.round(y * s),
+    width: Math.max(1, Math.round(vw * s)),
+    height: Math.max(1, Math.round(vh * s))
+  });
+}
+
+function initMpv() {
+  const exe = platformMpv();
+  if (!fs.existsSync(exe)) {
+    dialog.showErrorBox('MPC-Q', `找不到 mpv 可执行文件：\n${exe}\n\n请先运行 npm run download:mpv。`);
+    return;
+  }
+  videoContainer = new VideoContainer(mainWindow.getNativeWindowHandle());
+  // 原生视频子窗口的事件：右键交给 UI 弹菜单，拖放文件交给打开逻辑。
+  videoContainer.onContextMenu = pos => notifyUI('context-menu', pos);
+  // 点击视频区后把焦点交还 Electron 顶层窗口，保证空格等快捷键始终可用。
+  // 这是局部行为（仅发生在点击播放器自己窗口时），不安装任何系统级钩子。
+  videoContainer.onFocusMain = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+  };
+  // 双击播放区播放/暂停：mpv 以 --wid 嵌入时收不到真实鼠标消息，
+  // 由 VideoContainer 轮询识别后经 IPC 调用 mpv 原生命令。
+  videoContainer.onDoubleClick = () => {
+    if (mpv && mpv.ready) mpv.command('cycle', 'pause').catch(() => {});
+  };
+  videoContainer.onDropFiles = files => {
+    if (files.length) {
+      openFiles(files);
+      notifyUI('drop-files', files);
+    }
+  };
+  const [w, h] = mainWindow.getContentSize();
+  const s = scaleFactor();
+  videoContainer.create({
+    x: 0, y: Math.round(TOP_BAR * s),
+    width: Math.max(1, Math.round(w * s)),
+    height: Math.max(1, Math.round((h - TOP_BAR - BOTTOM_BAR - STATUS_BAR) * s))
+  });
+
+  mpv = new MpvController();
+  bindMpvEvents();
+  mpv.start({
+    mpvExe: exe,
+    mpvDir: path.dirname(exe),
+    wid: videoContainer.getWidArg(),
+    configDir: config.getMpvConfigDir(),
+    screenshotDir: config.getScreenshotDir(),
+    extraArgs: parseExtraArgs(config.get('advanced').extraArgs)
+  });
+}
+
+function parseExtraArgs(text) {
+  if (!text || typeof text !== 'string') return [];
+  return text.split(/\s+/).filter(Boolean);
+}
+
+function bindMpvEvents() {
+  const watched = [
+    'time-pos', 'duration', 'pause', 'volume', 'mute', 'media-title', 'playlist',
+    'playlist-pos', 'fullscreen', 'speed', 'track-list', 'metadata', 'playback-time',
+    'video-params', 'audio-params', 'estimated-frame-number', 'vid', 'aid', 'sid',
+    'sub-text', 'hwdec-current', 'core-idle', 'loop-file', 'loop-playlist',
+    'video-aspect-override', 'video-rotate', 'hwdec', 'audio-delay', 'sub-delay',
+    'secondary-sid'
+  ];
+  mpv.on('ready', () => {
+    for (const prop of watched) {
+      mpv.observe(prop, value => notifyUI('property', { name: prop, value }));
+    }
+    // 播放区右键：走 mpv 自己的输入链路（mpcq_bridge.lua 的 forced MBTN_RIGHT binding）。
+    // Electron 进程收不到 mpv 视频窗口的真实鼠标消息，属性观察是唯一可靠的通道。
+    mpv.observe('user-data/mpcq/ctxmenu', value => {
+      if (value === undefined || value === null || value === '') return;
+      const pos = cursorScreenPos() || undefined;
+      notifyUI('context-menu', pos);
+    });
+    // mpv 自行全屏（旧 input.conf 的 f 绑定）会脱离 --wid 变成覆盖整个屏幕的顶层窗口，
+    // 此时 Electron 的 UI 与容器布局全部失效。强制拉回窗口模式，全屏统一由 Electron 管。
+    mpv.observe('fullscreen', value => {
+      if (value === true) {
+        mpv.setProperty('fullscreen', false).catch(() => {});
+        notifyUI('mpv-fullscreen-blocked', null);
+      }
+    });
+    applySettingsToMpv();
+    // mpv 的视频输出子窗口在 ready 之后才创建，此时再挂接拖放/右键。
+    setTimeout(() => { if (videoContainer) videoContainer.attachChildren(); }, 300);
+    if (initialFiles.length) openFiles(initialFiles);
+  });
+  mpv.on('file-loaded', () => {
+    if (videoContainer) videoContainer.attachChildren();
+    mpv.getProperty('path').then(p => {
+      currentFile = p || '';
+      if (currentFile) config.addRecentFile(currentFile);
+      notifyUI('file-loaded', { path: currentFile });
+      updateTitle();
+      maybeRestorePosition();
+    });
+  });
+  mpv.on('file-ended', data => notifyUI('file-ended', data));
+  mpv.on('playlist', () => notifyUI('playlist-changed', null));
+  mpv.on('log', text => { if (isDev) console.log('[mpv]', text); });
+  mpv.on('process-error', err => dialog.showErrorBox('mpv 启动失败', err.message));
+  mpv.on('exit', ({ expected }) => {
+    if (!expected) notifyUI('mpv-exited', null);
+  });
+  mpv.on('ipc-error', err => { if (isDev) console.error('[ipc]', err); });
+}
+
+function updateTitle() {
+  if (!mainWindow) return;
+  const title = path.basename(currentFile || 'MPC-Q');
+  mainWindow.setTitle(`${title} — MPC-Q`);
+}
+
+function maybeRestorePosition() {
+  if (!config.get('playback').rememberPos) return;
+  mpv.getProperty('time-pos').then(pos => {
+    if (typeof pos !== 'number' || pos < 5) return;
+    // 由 renderer 唤起「继续播放」提示，避免打断用户。
+    notifyUI('resume-prompt', { position: pos });
+  });
+}
+
+function notifyUI(type, data) {
+  if (mainWindow && mainWindow.webContents) {
+    mainWindow.webContents.send('mpv-event', type, data);
+  }
+}
+
+function applySettingsToMpv() {
+  if (!mpv || !mpv.ready) return;
+  const s = config.get();
+  const set = (k, v) => mpv.setProperty(k, v).catch(() => {});
+  set('volume', s.playback.defaultVolume);
+  set('speed', s.playback.speed);
+  set('keep-open', s.playback.keepOpen ? 'yes' : 'no');
+  set('hwdec', s.video.hwdec);
+  set('vo', s.video.vo);
+  set('keepaspect', s.video.keepaspect ? 'yes' : 'no');
+  set('screenshot-format', s.video.screenshotFormat);
+  set('sub-auto', s.subtitle.autoLoad ? 'fuzzy' : 'no');
+  set('sub-font-size', s.subtitle.fontSize);
+  set('sub-color', s.subtitle.color);
+  set('sub-border-color', s.subtitle.borderColor);
+  set('slang', s.subtitle.preferredLangs);
+  set('sub-codepage', s.subtitle.encoding);
+  set('osc', s.interface.showOsc ? 'yes' : 'no');
+  set('cursor-autohide', s.interface.cursorAutoHide ? 1000 : 'no');
+  if (s.audio.volumeNormalize) set('volume-normalize', 'yes');
+}
+
+function openFiles(files) {
+  if (!mpv || !mpv.ready) { initialFiles = files; return; }
+  const list = files.filter(f => f && (URL_RE.test(f) || fs.existsSync(f)));
+  if (!list.length) return;
+  mpv.loadPlaylist(list, 'replace').then(() => mpv.playlist()).then(pl => {
+    notifyUI('playlist-changed', pl);
+    // mpv 在 idle 状态下 loadfile ... append 只会入列表，不会自动开始播放。
+    // 必须显式 playlist-play-index 才会真正起播（实测 set pause=false 无效）。
+    return mpv.command('playlist-play-index', 0);
+  }).then(() => mpv.setProperty('pause', false))
+    .catch(err => dialog.showErrorBox('打开失败', err.message));
+}
+
+function appendFiles(files) {
+  if (!mpv || !mpv.ready) return;
+  mpv.loadPlaylist(files, 'append').then(() => mpv.playlist()).then(pl => notifyUI('playlist-changed', pl));
+}
+
+// ---------- IPC ----------
+function registerIpc() {
+  ipcMain.handle('app:get-settings', () => config.get());
+  ipcMain.handle('app:set-settings', (_e, patch) => {
+    config.save(patch);
+    applySettingsToMpv();
+    layoutVideo();
+    return config.get();
+  });
+  ipcMain.handle('app:reset-settings', () => {
+    config.reset();
+    applySettingsToMpv();
+    return config.get();
+  });
+  ipcMain.handle('app:get-mpv-conf', () => config.readMpvConf());
+  ipcMain.handle('app:set-mpv-conf', (_e, text) => { config.writeMpvConf(text); return true; });
+  ipcMain.handle('app:get-input-conf', () => config.readInputConf());
+  ipcMain.handle('app:set-input-conf', (_e, text) => { config.writeInputConf(text); return true; });
+  ipcMain.handle('app:list-scripts', () => config.listScripts());
+  ipcMain.handle('app:toggle-script', (_e, file) => config.toggleScript(file));
+  ipcMain.handle('app:open-path', (_e, target) => {
+    const map = {
+      'config': config.getMpvConfigDir(),
+      'scripts': path.join(config.getMpvConfigDir(), 'scripts'),
+      'screenshots': config.getScreenshotDir(),
+      'data': config.dataDir
+    };
+    const p = map[target] || target;
+    if (p && fs.existsSync(p)) shell.openPath(p);
+  });
+  ipcMain.handle('app:open-file-dialog', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '打开媒体文件',
+      filters: [
+        { name: '媒体文件', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', 'm2ts', 'rmvb', 'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a', 'wma', 'opus'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['openFile', 'multiSelections']
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+  ipcMain.handle('app:open-files', (_e, files, append) => {
+    if (append) appendFiles(files); else openFiles(files);
+  });
+  ipcMain.handle('app:choose-directory', async (_e, title) => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: title || '选择目录', properties: ['openDirectory', 'createDirectory']
+    });
+    return res.canceled ? '' : res.filePaths[0];
+  });
+  ipcMain.handle('app:mpv', async (_e, command, args) => {
+    if (!mpv || !mpv.ready) return null;
+    try {
+      return await mpv.command(command, ...(args || []));
+    } catch (err) {
+      return { error: err.message };
+    }
+  });
+  ipcMain.handle('app:get-props', async (_e, names) => {
+    const out = {};
+    if (!mpv || !mpv.ready) return out;
+    await Promise.all(names.map(async n => { out[n] = await mpv.getProperty(n); }));
+    return out;
+  });
+  ipcMain.handle('app:reload-config', () => {
+    if (mpv && mpv.ready) mpv.reloadConfig();
+    return true;
+  });
+  ipcMain.handle('app:window', (_e, action) => {
+    if (!mainWindow) return;
+    if (action === 'minimize') mainWindow.minimize();
+    if (action === 'maximize') mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
+    if (action === 'close') mainWindow.close();
+    if (action === 'fullscreen') mainWindow.setFullScreen(!mainWindow.isFullScreen());
+  });
+  ipcMain.handle('app:is-maximized', () => mainWindow ? mainWindow.isMaximized() : false);
+  ipcMain.handle('app:video-visibility', (_e, visible) => {
+    if (!videoContainer) return;
+    if (visible) videoContainer.show(); else videoContainer.hide();
+  });
+  ipcMain.handle('app:show-context-menu', (_e, spec) => {
+    if (!mainWindow || !spec || !Array.isArray(spec.items)) return false;
+    const build = items => items.map(item => {
+      if (item.type === 'separator') return { type: 'separator' };
+      const click = () => mainWindow.webContents.send('context-action', item.id);
+      if (item.type === 'submenu') {
+        return { label: item.label, enabled: item.enabled !== false, submenu: build(item.items || []) };
+      }
+      if (item.type === 'radio' || item.type === 'checkbox') {
+        return {
+          label: item.label,
+          type: item.type,
+          checked: !!item.checked,
+          enabled: item.enabled !== false,
+          click
+        };
+      }
+      return { label: item.label, enabled: item.enabled !== false, click };
+    });
+    const menu = Menu.buildFromTemplate(build(spec.items));
+    // 不传 x/y，菜单出现在当前鼠标位置；这样不受窗口坐标与 DPI 换算影响。
+    menu.popup({ window: mainWindow });
+    return true;
+  });
+  ipcMain.handle('app:video-rect', (_e, rect) => {
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return false;
+    videoRect = rect;
+    layoutVideo();
+    return true;
+  });
+  ipcMain.handle('app:debug-layout', () => ({
+    // 系统级验收断言：播放器绝不能安装任何全局钩子。
+    hooks: { mouse: false, keyboard: false },
+    native: videoContainer ? videoContainer.rects() : null,
+    parentHwnd: videoContainer ? videoContainer.parent.toString(10) : null,
+    settingsHwnd: settingsWindow && !settingsWindow.isDestroyed()
+      ? hwndToString(settingsWindow.getNativeWindowHandle()) : null,
+    settingsMenuVisible: settingsWindow && !settingsWindow.isDestroyed()
+      ? settingsWindow.isMenuBarVisible() : null,
+    settingsFrameless: true,
+    scaleFactor: scaleFactor(),
+    videoRect
+  }));
+  ipcMain.handle('app:get-parent-hwnd', () => videoContainer ? videoContainer.parent.toString(10) : null);
+  ipcMain.handle('app:simulate-drop', (_e, paths) => {
+    if (!videoContainer) return false;
+    return videoContainer.simulateDrop(paths);
+  });
+  ipcMain.handle('app:simulate-right-click', () => {
+    if (!videoContainer) return false;
+    return videoContainer.simulateRightClick();
+  });
+  ipcMain.handle('app:simulate-real-right-click', () => {
+    if (!videoContainer) return false;
+    return videoContainer.simulateRealRightClick();
+  });
+  ipcMain.handle('app:simulate-hook-right-click', () => {
+    if (!videoContainer) return false;
+    return videoContainer.simulateHookRightClick();
+  });
+  ipcMain.handle('app:simulate-double-click', () => {
+    if (!videoContainer) return false;
+    return videoContainer.simulateRealDoubleClick();
+  });
+  ipcMain.handle('app:get-recent-files', () => config.getRecentFiles());
+  ipcMain.handle('app:replay-recent', (_e, index) => {
+    const list = config.getRecentFiles();
+    const target = Number.isInteger(index) ? list[index] : list[0];
+    if (!target) return false;
+    if (!fs.existsSync(target) && !URL_RE.test(target)) return false;
+    openFiles([target]);
+    return true;
+  });
+  ipcMain.handle('app:settings-open', (_e, section) => openSettingsWindow(section));
+  ipcMain.handle('app:settings-close', () => closeSettingsWindow());
+  ipcMain.handle('app:settings-toast', (_e, text) => {
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.webContents.send('settings:toast', text);
+    return true;
+  });
+  // 设置窗口里切换语言时立即同步主窗口，并写入配置，避免“选了英文但界面没变”。
+  ipcMain.handle('app:preview-language', (_e, lang) => {
+    const value = lang === 'en-US' ? 'en-US' : 'zh-CN';
+    if (config) config.save({ general: { language: value } });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('language:changed', value);
+    }
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      settingsWindow.webContents.send('language:changed', value);
+    }
+    return value;
+  });
+  // 面板全部改在主窗口内渲染，不再有置顶浮层窗口。
+  ipcMain.handle('app:overlay-show', (_e, kind, payload) => {
+    if (kind === 'settings') return openSettingsWindow(payload && payload.section);
+    if (!mainWindow || !mainWindow.webContents) return false;
+    mainWindow.webContents.send('overlay:show', kind, payload);
+    return true;
+  });
+  ipcMain.handle('app:overlay-hide', () => {
+    if (!mainWindow || !mainWindow.webContents) return false;
+    mainWindow.webContents.send('overlay:hide');
+    return true;
+  });
+  ipcMain.handle('app:overlay-action', (_e, id, payload) => {
+    if (!mainWindow || !mainWindow.webContents) return false;
+    mainWindow.webContents.send('overlay-action', id, payload);
+    return true;
+  });
+  ipcMain.handle('app:overlay-mouse', () => true);
+  ipcMain.handle('app:focus-main', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+    return true;
+  });
+  ipcMain.handle('app:version', () => ({
+    app: app.getVersion(),
+    electron: process.versions.electron,
+    arch: process.arch
+  }));
+}
+
+function buildMenu() {
+  const template = [
+    {
+      label: '文件',
+      submenu: [
+        { label: '打开文件…', accelerator: 'Ctrl+O', click: () => mainWindow.webContents.send('menu-action', 'open') },
+        { label: '打开目录…', accelerator: 'Ctrl+Shift+O', click: () => mainWindow.webContents.send('menu-action', 'open-folder') },
+        { type: 'separator' },
+        { label: '退出', accelerator: 'Ctrl+Q', click: () => app.quit() }
+      ]
+    },
+    {
+      label: '播放',
+      submenu: [
+        { label: '播放/暂停', accelerator: 'Space', click: () => mainWindow.webContents.send('menu-action', 'toggle-pause') },
+        { label: '下一个', accelerator: 'N', click: () => mainWindow.webContents.send('menu-action', 'next') },
+        { label: '上一个', accelerator: 'P', click: () => mainWindow.webContents.send('menu-action', 'prev') },
+        { type: 'separator' },
+        { label: '全屏', accelerator: 'F', click: () => mainWindow.webContents.send('menu-action', 'fullscreen') },
+        { label: '截图', accelerator: 'S', click: () => mainWindow.webContents.send('menu-action', 'screenshot') }
+      ]
+    },
+    {
+      label: '设置',
+      submenu: [
+        { label: '偏好设置…', accelerator: 'Ctrl+,', click: () => mainWindow.webContents.send('menu-action', 'settings') },
+        { label: '打开 mpv 配置目录', click: () => shell.openPath(config.getMpvConfigDir()) }
+      ]
+    },
+    {
+      label: '帮助',
+      submenu: [
+        { label: 'mpv 官方文档', click: () => shell.openExternal('https://mpv.io/manual/master/') },
+        { label: '关于 MPC-Q', click: () => mainWindow.webContents.send('menu-action', 'about') }
+      ]
+    }
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+app.whenReady().then(() => {
+  config = new ConfigManager();
+  initialFiles = process.argv.slice(1).filter(a => isMedia(a) && !a.startsWith('--'));
+  registerIpc();
+  createWindow();
+});
+
+app.on('window-all-closed', () => { app.quit(); });
+app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+app.on('before-quit', () => { if (mpv) mpv.quit(); if (videoContainer) videoContainer.destroy(); });

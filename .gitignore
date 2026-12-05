@@ -1,0 +1,9 @@
+node_modules/
+dist/
+bin/
+# mpv 二进制与官方压缩包不入库，按 README 用 npm run download:mpv 获取
+vendor/mpv/
+*.zip
+.tmp*
+.DS_Store
+npm-debug.log*

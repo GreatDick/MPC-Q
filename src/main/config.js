@@ -1,0 +1,330 @@
+'use strict';
+/** 应用配置与 mpv 配置目录管理。 */
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const APP_NAME = 'MPC-Q';
+const APPDATA_BASE = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+const DATA_DIR = path.join(APPDATA_BASE, APP_NAME);
+// 从旧名 Aurora Player 升级时保留用户配置与 mpv 配置目录。
+const LEGACY_DATA_DIR = path.join(APPDATA_BASE, 'Aurora Player');
+if (!fs.existsSync(DATA_DIR) && fs.existsSync(LEGACY_DATA_DIR)) {
+  try { fs.renameSync(LEGACY_DATA_DIR, DATA_DIR); } catch (e) { /* 只读目录时跳过 */ }
+}
+const MPV_CONFIG_DIR = path.join(DATA_DIR, 'mpv');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const DEFAULT_SCREENSHOT_DIR = path.join(os.homedir(), 'Pictures', APP_NAME);
+// 随播放器分发的 mpv 脚本，首次运行时复制到配置目录的 scripts/。
+const BUNDLED_PLUGINS = [
+  { name: 'mpcq_bridge.lua', source: path.join(__dirname, '..', 'plugins', 'mpcq_bridge.lua') },
+  { name: 'danmaku_xml.lua', source: path.join(__dirname, '..', 'plugins', 'danmaku_xml.lua') }
+];
+
+const DEFAULT_SETTINGS = {
+  version: 1,
+  general: {
+    language: 'zh-CN',
+    rememberWindow: true,
+    autoFullscreen: false,
+    singleInstance: true
+  },
+  playback: {
+    autoplayNext: true,
+    loopMode: 'off',       // off | all | one
+    defaultVolume: 80,
+    maxVolume: 150,
+    rememberPos: true,
+    speed: 1,
+    keepOpen: true,
+    recentFiles: []       // 最近播放的文件路径（最新在前，最多 20 条）
+  },
+  video: {
+    hwdec: 'auto',         // no | auto | auto-safe | d3d11va | nvdec | cuda
+    vo: 'gpu-next',
+    keepaspect: true,
+    deinterlace: false,
+    screenshotFormat: 'png'
+  },
+  audio: {
+    audioDevice: 'auto',
+    channels: 'auto',
+    volumeNormalize: false
+  },
+  subtitle: {
+    autoLoad: true,
+    fontSize: 48,
+    color: '#FFFFFF',
+    borderColor: '#000000',
+    preferredLangs: 'zh,en,chi,eng',
+    encoding: 'UTF-8'
+  },
+  interface: {
+    accent: '#7C6CFF',
+    showOsc: false,
+    cursorAutoHide: true,
+    showStatusBar: true
+  },
+  advanced: {
+    mpvConfigDir: MPV_CONFIG_DIR,
+    screenshotDir: DEFAULT_SCREENSHOT_DIR,
+    extraArgs: '',
+    useSystemMpvConfig: false
+  }
+};
+
+const DEFAULT_MPV_CONF = `# MPC-Q — mpv 配置
+# 这里的内容会被 mpv 原生读取，可自由修改。
+# 详细说明见 https://mpv.io/manual/master/
+
+# 画质与解码
+hwdec=auto
+vo=gpu-next
+gpu-api=d3d11
+keepaspect=yes
+
+# 播放行为
+keep-open=yes
+input-default-bindings=yes
+
+# 截图
+screenshot-format=png
+
+# 字幕
+sub-auto=fuzzy
+sub-font-size=48
+slang=zh,en,chi,eng
+`;
+
+const DEFAULT_INPUT_CONF = `# MPC-Q — 按键绑定
+# 语法与 mpv 原生 input.conf 完全一致。
+# 支持 Lua/JS 脚本通过 script-binding 调用。
+
+# 基础播放
+SPACE cycle pause
+RIGHT seek 5
+LEFT seek -5
+UP seek 60
+DOWN seek -60
+q quit
+# 全屏由播放器外壳统一处理：mpv 自行 cycle fullscreen 会脱离 --wid 子窗口，
+# 变成覆盖整个屏幕的顶层窗口，导致界面全部失控。请按 F / F11 全屏。
+m cycle mute
+
+# 音量
+9 add volume -5
+0 add volume 5
+
+# 截图
+s screenshot
+S screenshot video
+
+# 播放列表
+ENTER playlist-next
+BS playlist-prev
+
+# 帧步进
+. frame-step
+, frame-back-step
+
+# 视频信息与解码器信息（mpv 原生 stats）
+TAB script-binding stats/display-stats-toggle
+
+# 重新载入 input.conf（修改按键绑定后无需重启）
+Shift+I load-input-conf
+`;
+
+function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
+
+// mpv stats 信息面板配色：ASS 颜色为 BBGGRR，FFDC78 = 浅青色。
+// 深色描边 + 不透明文字，避免默认白字在浅色画面上看不清。
+const STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
+# ASS 颜色格式 BBGGRR；FFDC78 是浅青色，配黑色描边保证亮画面下可读。
+font_color=FFDC78
+border_color=000000
+border_size=2.5
+alpha=00
+plot_color=FFDC78
+plot_bg_color=1A1A1A
+`;
+
+/** 只在新安装时写入默认配色；用户自行修改过 stats.conf 时不覆盖。 */
+function ensureStatsStyle(dir) {
+  try {
+    const optsDir = path.join(dir, 'script-opts');
+    ensureDir(optsDir);
+    const file = path.join(optsDir, 'stats.conf');
+    if (!fs.existsSync(file)) fs.writeFileSync(file, STATS_OPTS_CONTENT, 'utf8');
+  } catch (e) { /* 只读配置目录时跳过 */ }
+}
+
+/** 老版本升级：补齐 Tab 信息面板与双击暂停绑定，不覆盖用户自定义按键。 */
+function ensureInputBindings(dir) {
+  try {
+    const input = path.join(dir, 'input.conf');
+    if (!fs.existsSync(input)) {
+      fs.writeFileSync(input, DEFAULT_INPUT_CONF, 'utf8');
+      return;
+    }
+    const text = fs.readFileSync(input, 'utf8');
+    const additions = [];
+    if (!/^\s*TAB\s+/m.test(text)) {
+      additions.push('\n# 视频信息与解码器信息（mpv 原生 stats）\nTAB script-binding stats/display-stats-toggle\n');
+    }
+    if (additions.length) fs.appendFileSync(input, additions.join(''), 'utf8');
+  } catch (e) { /* 只读配置目录时跳过 */ }
+}
+
+function deepMerge(target, source) {
+  for (const key of Object.keys(source)) {
+    if (source[key] && typeof source[key] === 'object' && !Array.isArray(source[key])) {
+      if (!target[key] || typeof target[key] !== 'object') target[key] = {};
+      deepMerge(target[key], source[key]);
+    } else {
+      // 用户修改必须覆盖旧值；原实现只在 undefined 时赋值，导致任何设置都保存不了。
+      target[key] = source[key];
+    }
+  }
+  return target;
+}
+
+class ConfigManager {
+  constructor() {
+    this.dataDir = DATA_DIR;
+    this.mpvConfigDir = MPV_CONFIG_DIR;
+    this.settingsPath = SETTINGS_FILE;
+    this.settings = this.load();
+    this.ensureStructure();
+  }
+
+  ensureStructure() {
+    ensureDir(DATA_DIR);
+    ensureDir(MPV_CONFIG_DIR);
+    ensureDir(path.join(MPV_CONFIG_DIR, 'scripts'));
+    ensureDir(path.join(MPV_CONFIG_DIR, 'script-opts'));
+    ensureDir(this.settings.advanced.screenshotDir || DEFAULT_SCREENSHOT_DIR);
+    const conf = path.join(MPV_CONFIG_DIR, 'mpv.conf');
+    const input = path.join(MPV_CONFIG_DIR, 'input.conf');
+    if (!fs.existsSync(conf)) fs.writeFileSync(conf, DEFAULT_MPV_CONF, 'utf8');
+    if (!fs.existsSync(input)) fs.writeFileSync(input, DEFAULT_INPUT_CONF, 'utf8');
+    ensureInputBindings(MPV_CONFIG_DIR);
+    ensureStatsStyle(MPV_CONFIG_DIR);
+    this.installBundledPlugins(MPV_CONFIG_DIR);
+    const custom = this.getMpvConfigDir();
+    if (custom && path.resolve(custom) !== path.resolve(MPV_CONFIG_DIR)) {
+      ensureInputBindings(custom);
+      ensureStatsStyle(custom);
+      this.installBundledPlugins(custom);
+    }
+  }
+
+  installBundledPlugins(configDir) {
+    const scripts = path.join(configDir, 'scripts');
+    ensureDir(scripts);
+    for (const plugin of BUNDLED_PLUGINS) {
+      if (!fs.existsSync(plugin.source)) continue;
+      const target = path.join(scripts, plugin.name);
+      // 内置插件（输入桥接与弹幕）属于播放器实现的一部分，升级时必须同步覆盖，
+      // 否则修复过的 Lua 逻辑在老用户机器上仍然是旧版本。用户自己的第三方脚本不在该列表中，不受影响。
+      try { fs.copyFileSync(plugin.source, target); } catch (e) { /* 只读目录则跳过 */ }
+    }
+  }
+
+  load() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+      return deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), raw);
+    } catch (e) {
+      return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    }
+  }
+
+  save(settings) {
+    if (settings) this.settings = deepMerge(this.settings, settings);
+    ensureDir(DATA_DIR);
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(this.settings, null, 2), 'utf8');
+    this.ensureStructure();
+    return this.settings;
+  }
+
+  reset() {
+    this.settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    return this.save();
+  }
+
+  get(key) { return key ? this.settings[key] : this.settings; }
+
+  getMpvConfigDir() {
+    return this.settings.advanced.useSystemMpvConfig && this.settings.advanced.mpvConfigDir
+      ? this.settings.advanced.mpvConfigDir
+      : MPV_CONFIG_DIR;
+  }
+
+  getScreenshotDir() { return this.settings.advanced.screenshotDir || DEFAULT_SCREENSHOT_DIR; }
+
+  readMpvConf() {
+    const p = path.join(this.getMpvConfigDir(), 'mpv.conf');
+    try { return fs.readFileSync(p, 'utf8'); } catch (e) { return ''; }
+  }
+
+  writeMpvConf(text) {
+    ensureDir(this.getMpvConfigDir());
+    fs.writeFileSync(path.join(this.getMpvConfigDir(), 'mpv.conf'), text, 'utf8');
+  }
+
+  readInputConf() {
+    const p = path.join(this.getMpvConfigDir(), 'input.conf');
+    try { return fs.readFileSync(p, 'utf8'); } catch (e) { return ''; }
+  }
+
+  writeInputConf(text) {
+    ensureDir(this.getMpvConfigDir());
+    fs.writeFileSync(path.join(this.getMpvConfigDir(), 'input.conf'), text, 'utf8');
+  }
+
+  listScripts() {
+    const dir = path.join(this.getMpvConfigDir(), 'scripts');
+    ensureDir(dir);
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter(e => e.isFile() && /\.(lua|js)(\.disabled)?$/i.test(e.name))
+      .map(e => {
+        const enabled = !/\.disabled$/i.test(e.name);
+        return {
+          name: e.name.replace(/\.disabled$/i, ''),
+          file: e.name,
+          enabled,
+          path: path.join(dir, e.name)
+        };
+      });
+  }
+
+  toggleScript(file) {
+    const dir = path.join(this.getMpvConfigDir(), 'scripts');
+    const current = path.join(dir, file);
+    const disabled = /\.disabled$/i.test(file);
+    const target = path.join(dir, disabled ? file.replace(/\.disabled$/i, '') : file + '.disabled');
+    if (fs.existsSync(current)) fs.renameSync(current, target);
+    return this.listScripts();
+  }
+
+  /** 记录最近播放的文件（最新在前，去重，最多 20 条）。 */
+  addRecentFile(filePath) {
+    if (!filePath || typeof filePath !== 'string' || /^(av|lavfi):\/\//i.test(filePath)) return;
+    const list = (this.settings.playback.recentFiles || []).filter(p => p !== filePath);
+    list.unshift(filePath);
+    this.settings.playback.recentFiles = list.slice(0, 20);
+    try {
+      ensureDir(DATA_DIR);
+      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(this.settings, null, 2), 'utf8');
+    } catch (e) { /* 设置写失败不影响播放 */ }
+  }
+
+  getRecentFiles() { return (this.settings.playback.recentFiles || []).slice(); }
+
+  openConfigDir() { return this.getMpvConfigDir(); }
+}
+
+module.exports = {
+  ConfigManager, DEFAULT_SETTINGS, DEFAULT_MPV_CONF, DEFAULT_INPUT_CONF,
+  DATA_DIR, MPV_CONFIG_DIR, DEFAULT_SCREENSHOT_DIR
+};

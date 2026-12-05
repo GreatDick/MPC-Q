@@ -1,0 +1,232 @@
+'use strict';
+/**
+ * mpv 进程 + JSON IPC 控制器。
+ * 通过命名管道与 mpv 通信，保留 mpv 原生配置、脚本插件、input.conf 等全部特性。
+ */
+const { spawn } = require('child_process');
+const net = require('net');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
+
+const SUPPORTED_MEDIA = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts|m2ts|vob|rmvb|rm|mts|m2v|f4v|ogv|divx|asf|mp3|flac|wav|aac|ogg|m4a|wma|ape|opus|alac|aiff?|mid|midi)$/i;
+const URL_RE = /^(https?|ftps?|mms|rtsp|rtmp|srt|udp|tcp|file|av|lavfi):\/\//i;
+
+class MpvController extends EventEmitter {
+  constructor() {
+    super();
+    this.proc = null;
+    this.socket = null;
+    this.buffer = '';
+    this.nextId = 1;
+    this.pending = new Map();
+    this.observed = new Map(); // property -> Set<callback>
+    this.ready = false;
+    this.connected = false;
+    this.mpvExe = '';
+    this.ipcPath = '';
+    this._closing = false;
+  }
+
+  /** 启动 mpv。options: { mpvExe, mpvDir, wid, configDir, screenshotDir, extraArgs } */
+  start(options) {
+    if (this.proc) return;
+    this._closing = false;
+    this.mpvExe = options.mpvExe;
+    this.ipcPath = `\\\\.\\pipe\\mpcq-mpv-${crypto.randomBytes(6).toString('hex')}`;
+    const args = [
+      `--wid=${options.wid}`,
+      `--input-ipc-server=${this.ipcPath}`,
+      `--config-dir=${options.configDir}`,
+      `--screenshot-directory=${options.screenshotDir}`,
+      '--force-window=immediate',
+      '--idle=yes',
+      '--keep-open=yes',
+      '--no-terminal',
+      '--input-default-bindings=yes',
+      // 拖放统一由 Electron 顶层窗口接收（HDROP 需在同一进程内解析）。
+      // mpv 视频窗口是视频子窗口，跨进程 HDROP 无法被 Electron 读取；
+      // 禁用 mpv 自带拖放后，WM_DROPFILES 会沿父窗口链交给 Electron 顶层窗口。
+      '--drag-and-drop=no',
+      ...(options.extraArgs || [])
+    ];
+    // 让随 mpv 分发的脚本能定位到同目录的辅助程序（如 danmaku-unpack.exe）。
+    const env = { ...process.env };
+    if (options.mpvDir) env.MPCQ_MPV_DIR = options.mpvDir;
+    this.proc = spawn(this.mpvExe, args, {
+      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env
+    });
+    this.proc.stderr.on('data', d => {
+      const text = d.toString().trim();
+      if (text) this.emit('log', text);
+    });
+    this.proc.on('error', err => this.emit('process-error', err));
+    this.proc.on('exit', (code, signal) => {
+      this.ready = false;
+      this.connected = false;
+      this.socket = null;
+      this.emit('exit', { code, signal, expected: this._closing });
+    });
+    this._connectWithRetry(60, 100);
+  }
+
+  _connectWithRetry(tries, delay) {
+    if (this._closing || !this.proc) return;
+    const client = net.createConnection(this.ipcPath);
+    client.setEncoding('utf8');
+    client.once('error', () => {
+      client.destroy();
+      if (tries > 1) setTimeout(() => this._connectWithRetry(tries - 1, delay), delay);
+      else this.emit('ipc-error', new Error('Cannot connect to mpv IPC'));
+    });
+    client.once('connect', () => {
+      this.socket = client;
+      this.connected = true;
+      client.on('data', chunk => this._onData(chunk));
+      client.on('close', () => {
+        this.connected = false;
+        this.ready = false;
+      });
+      client.on('error', err => this.emit('ipc-error', err));
+      this.ready = true;
+      this.emit('ready');
+      this._setupObservations();
+    });
+  }
+
+  _onData(chunk) {
+    this.buffer += chunk;
+    let idx;
+    while ((idx = this.buffer.indexOf('\n')) !== -1) {
+      const line = this.buffer.slice(0, idx).trim();
+      this.buffer = this.buffer.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch (e) { continue; }
+      this._handleMessage(msg);
+    }
+  }
+
+  _handleMessage(msg) {
+    if (msg.request_id !== undefined && this.pending.has(msg.request_id)) {
+      const { resolve, reject, timer } = this.pending.get(msg.request_id);
+      clearTimeout(timer);
+      this.pending.delete(msg.request_id);
+      if (msg.error === 'success') resolve(msg.data);
+      else reject(new Error(`${msg.error}: ${msg.message || ''}`));
+      return;
+    }
+    if (msg.event === 'property-change') {
+      const cbs = this.observed.get(msg.name);
+      if (cbs) for (const cb of cbs) cb(msg.data);
+      this.emit('property:' + msg.name, msg.data);
+      return;
+    }
+    if (msg.event) {
+      this.emit(msg.event, msg);
+      if (msg.event === 'end-file') this.emit('file-ended', msg);
+      if (msg.event === 'file-loaded') this.emit('file-loaded', msg);
+    }
+  }
+
+  /** 发送 IPC 命令，返回 Promise<data> */
+  command(...args) {
+    if (!this.connected || !this.socket) return Promise.reject(new Error('mpv IPC not connected'));
+    const id = this.nextId++;
+    const payload = JSON.stringify({ command: args, request_id: id }) + '\n';
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('mpv command timeout: ' + args.join(' ')));
+      }, 10000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket.write(payload, err => {
+        if (err) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          reject(err);
+        }
+      });
+    });
+  }
+
+  getProperty(name) { return this.command('get_property', name).catch(() => null); }
+  setProperty(name, value) { return this.command('set_property', name, value); }
+
+  observe(name, cb) {
+    if (!this.observed.has(name)) {
+      this.observed.set(name, new Set());
+      if (this.connected) this.command('observe_property', 0, name).catch(() => {});
+    }
+    this.observed.get(name).add(cb);
+    return () => this.unobserve(name, cb);
+  }
+
+  unobserve(name, cb) {
+    const set = this.observed.get(name);
+    if (set) {
+      set.delete(cb);
+      if (set.size === 0) this.observed.delete(name);
+    }
+  }
+
+  _setupObservations() {
+    for (const name of this.observed.keys()) {
+      this.command('observe_property', 0, name).catch(() => {});
+    }
+  }
+
+  // ---- 常用操作 ----
+  openFile(filePath, options = {}) {
+    const args = ['loadfile', filePath, options.mode || 'replace'];
+    return this.command(...args);
+  }
+
+  play() { return this.setProperty('pause', false); }
+  pause() { return this.setProperty('pause', true); }
+  togglePause() { return this.command('cycle', 'pause'); }
+  stop() { return this.command('playlist-remove', 'current'); }
+  seek(seconds, absolute = true) {
+    return this.command('seek', seconds, absolute ? 'absolute' : 'relative', 'exact');
+  }
+  setVolume(v) { return this.setProperty('volume', Math.max(0, Math.min(150, v))); }
+  setMute(m) { return this.setProperty('mute', !!m); }
+  setRate(r) { return this.setProperty('speed', r); }
+  setFullscreen(f) { return this.setProperty('fullscreen', !!f); }
+  screenshot() { return this.command('screenshot', 'video'); }
+
+  playlist() { return this.getProperty('playlist'); }
+  loadPlaylist(files, mode = 'replace') {
+    if (mode === 'replace') {
+      return this.command('playlist-clear').then(() => this._appendMany(files));
+    }
+    return this._appendMany(files);
+  }
+  _appendMany(files) {
+    return files.reduce((p, f) => p.then(() => this.command('loadfile', f, 'append')), Promise.resolve());
+  }
+  playlistNext() { return this.command('playlist-next', 'force'); }
+  playlistPrev() { return this.command('playlist-prev', 'force'); }
+  playlistRemove(index) { return this.command('playlist-remove', index); }
+  playlistMove(from, to) { return this.command('playlist-move', to, from); }
+
+  getTrackList() { return this.getProperty('track-list'); }
+  getMetadata() { return this.getProperty('media-title'); }
+  getConfig() { return this.getProperty('config-dir'); }
+
+  /** 让 mpv 重新读取配置（修改 mpv.conf / input.conf 后调用）*/
+  reloadConfig() { return this.command('load-input-conf').catch(() => {}); }
+
+  quit() {
+    if (this._closing) return Promise.resolve();
+    this._closing = true;
+    if (this.connected) this.command('quit').catch(() => {});
+    if (this.socket) { try { this.socket.destroy(); } catch (e) {} }
+    if (this.proc && this.proc.exitCode === null) {
+      try { this.proc.kill(); } catch (e) {}
+    }
+  }
+}
+
+module.exports = { MpvController, SUPPORTED_MEDIA, URL_RE };

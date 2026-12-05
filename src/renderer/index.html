@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'">
+  <title>MPC-Q</title>
+  <link rel="stylesheet" href="styles/main.css">
+</head>
+<body class="main-host">
+<div id="app">
+
+  <!-- 顶部标题栏 -->
+  <header id="titlebar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 2.5 3.5 7v10L12 21.5 20.5 17V7L12 2.5Zm0 2.3 6.3 3.2-6.3 3.2L5.7 8 12 4.8ZM5 9.4l6 3.1v6.3l-6-3V9.4Zm8 9.4v-6.3l6-3.1v6.4l-6 3Z" fill="currentColor"/></svg>
+      <span>MPC-Q</span>
+    </div>
+    <div class="title" id="window-title">MPC-Q</div>
+    <div class="window-controls">
+      <button class="win-btn" id="btn-min" title="最小化"><svg viewBox="0 0 12 12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      <button class="win-btn" id="btn-max" title="最大化"><svg viewBox="0 0 12 12"><rect x="2.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+      <button class="win-btn close" id="btn-close" title="关闭"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    </div>
+  </header>
+
+  <!-- 视频区（mpv 原生子窗口在此层渲染，HTML 仅放 pointer-events:none 的提示） -->
+  <main id="video-area">
+    <div id="center-hint" class="center-hint">
+      <div class="hint-logo">
+        <svg viewBox="0 0 24 24" width="46" height="46"><path d="M8 5v14l11-7L8 5Z" fill="currentColor" opacity=".75"/></svg>
+      </div>
+      <div class="hint-title">MPC-Q</div>
+      <div class="hint-sub">打开文件开始播放 · 支持 mpv 全部插件与脚本</div>
+      <div class="hint-keys">Ctrl+O 打开 &nbsp;·&nbsp; 拖放文件到窗口 &nbsp;·&nbsp; F 全屏</div>
+    </div>
+    <div id="drop-hint" class="drop-hint">松开以播放</div>
+    <div id="resume-toast" class="toast hidden">
+      <span id="resume-text">继续上次播放位置？</span>
+      <button id="resume-yes">继续</button>
+      <button id="resume-no">从头播放</button>
+    </div>
+    <div id="osd-toast" class="osd-toast hidden"></div>
+  </main>
+
+  <!-- 底部控制栏 -->
+  <footer id="controlbar">
+    <div class="progress-row">
+      <span class="time" id="time-current">00:00</span>
+      <div class="progress-wrap">
+        <div id="buffered" class="buffered"></div>
+        <input type="range" id="seekbar" min="0" max="1000" value="0" step="1" aria-label="播放进度">
+        <div class="progress-glow" id="progress-glow"></div>
+      </div>
+      <span class="time" id="time-total">00:00</span>
+    </div>
+    <div class="controls-row">
+      <div class="ctrl-left">
+        <button class="ctrl-btn primary" id="btn-play" title="播放/暂停 (空格)">
+          <svg class="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7L8 5Z" fill="currentColor"/></svg>
+          <svg class="i-pause hidden" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg>
+        </button>
+        <button class="ctrl-btn" id="btn-replay" title="重新播放最近视频"><svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7Z" fill="currentColor"/></svg></button>
+        <button class="ctrl-btn" id="btn-prev" title="上一个 (P)"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM19 5v14l-10-7L19 5Z" fill="currentColor"/></svg></button>
+        <button class="ctrl-btn" id="btn-next" title="下一个 (N)"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM5 5v14l10-7L5 5Z" fill="currentColor"/></svg></button>
+        <button class="ctrl-btn" id="btn-stop" title="停止"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" fill="currentColor"/></svg></button>
+        <div class="volume-group">
+          <button class="ctrl-btn" id="btn-mute" title="静音 (M)"><svg class="i-vol" viewBox="0 0 24 24"><path d="M4 9h3l4-3v12l-4-3H4V9Zm11-1.5a5 5 0 0 1 0 9v-2a3 3 0 0 0 0-5v-2Z" fill="currentColor"/></svg><svg class="i-muted hidden" viewBox="0 0 24 24"><path d="M4 9h3l4-3v12l-4-3H4V9Zm11 0 5 5m0-5-5 5" stroke="currentColor" stroke-width="1.8" fill="none"/></svg></button>
+          <input type="range" id="volume" min="0" max="150" value="80" aria-label="音量">
+        </div>
+      </div>
+      <div class="ctrl-center" id="media-title">MPC-Q</div>
+      <div class="ctrl-right">
+        <button class="ctrl-btn" id="btn-playlist" title="播放列表"><svg viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h7M17 14l5 3-5 3v-6Z" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg></button>
+        <button class="ctrl-text" id="btn-subtitle" title="字幕轨道">字幕</button>
+        <button class="ctrl-text" id="btn-audio" title="音频轨道">音轨</button>
+        <button class="ctrl-text" id="btn-danmaku" title="B站 XML 弹幕开关 (Ctrl+D)">弹幕</button>
+        <button class="ctrl-btn" id="btn-screenshot" title="截图 (S)"><svg viewBox="0 0 24 24"><path d="M4 7h3l1.5-2h7L17 7h3v12H4V7Zm8 2.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" stroke="currentColor" stroke-width="1.6" fill="none"/></svg></button>
+        <button class="ctrl-btn" id="btn-settings" title="设置 (Ctrl+,)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+        <button class="ctrl-btn" id="btn-fullscreen" title="全屏 (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg></button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 状态栏 -->
+  <div id="statusbar">
+    <span id="status-state">就绪</span>
+    <span class="sep"></span>
+    <span id="status-resolution">—</span>
+    <span class="sep"></span>
+    <span id="status-fps">—</span>
+    <span class="spacer"></span>
+    <span id="status-time">00:00 / 00:00</span>
+  </div>
+
+  <!-- 播放列表抽屉 -->
+  <aside id="playlist-panel" class="panel hidden">
+    <div class="panel-head">
+      <h3>播放列表 <span id="playlist-count" class="badge">0</span></h3>
+      <button class="icon-btn" id="btn-playlist-close">✕</button>
+    </div>
+    <div class="panel-actions">
+      <button id="btn-pl-add" class="mini-btn">添加文件</button>
+      <button id="btn-pl-clear" class="mini-btn">清空</button>
+    </div>
+    <ul id="playlist-items"></ul>
+    <div class="panel-foot">双击项目播放 · 右键移除</div>
+  </aside>
+
+  <!-- 轨道选择菜单 -->
+  <div id="track-menu" class="track-menu hidden"></div>
+
+  <!-- 设置面板 -->
+  <div id="settings-overlay" class="overlay hidden">
+    <div class="settings-dialog">
+      <div class="settings-sidebar">
+        <div class="settings-brand">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2.5 3.5 7v10L12 21.5 20.5 17V7L12 2.5Z" fill="currentColor"/></svg>
+          <span>设置</span>
+        </div>
+        <nav id="settings-nav">
+          <button class="nav-item active" data-section="general">常规</button>
+          <button class="nav-item" data-section="playback">播放</button>
+          <button class="nav-item" data-section="video">画面</button>
+          <button class="nav-item" data-section="audio">音频</button>
+          <button class="nav-item" data-section="subtitle">字幕</button>
+          <button class="nav-item" data-section="interface">界面</button>
+          <button class="nav-item" data-section="advanced">插件与配置</button>
+          <button class="nav-item" data-section="about">关于</button>
+        </nav>
+        <div class="sidebar-foot">
+          <button id="btn-reset" class="mini-btn danger">恢复默认</button>
+        </div>
+      </div>
+      <div class="settings-content">
+        <div class="settings-head">
+          <h2 id="settings-title">常规</h2>
+          <button class="icon-btn" id="btn-settings-close">✕</button>
+        </div>
+        <div class="settings-body" id="settings-body"></div>
+        <div class="settings-foot">
+          <span class="hint-text" id="settings-hint">设置即时生效</span>
+          <button id="btn-settings-save" class="primary-btn">保存并应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 关于 -->
+  <div id="about-overlay" class="overlay hidden">
+    <div class="about-dialog">
+      <h2>MPC-Q</h2>
+      <p class="about-sub">基于 mpv 的现代播放器</p>
+      <div class="about-info" id="about-info"></div>
+      <p>保留 mpv 原生脚本、着色器、input.conf 与全部播放能力。</p>
+      <button class="primary-btn" id="btn-about-close">关闭</button>
+    </div>
+  </div>
+
+</div>
+<script src="js/i18n.js"></script>
+<script src="js/player.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/context-menu.js"></script>
+<script src="js/panels.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,61 @@
+{
+  "name": "mpc-q",
+  "version": "1.6.4",
+  "description": "MPC-Q - A modern mpv-based media player for Windows",
+  "main": "src/main/index.js",
+  "author": "MPC-Q",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "download:mpv": "node scripts/download-mpv.js",
+    "build": "node scripts/build.js",
+    "build:x64": "electron-builder --win --x64 --dir",
+    "build:ia32": "electron-builder --win --ia32 --dir",
+    "dist": "electron-builder --win --x64 --ia32"
+  },
+  "dependencies": {
+    "koffi": "^3.4.0"
+  },
+  "optionalDependencies": {
+    "@koromix/koffi-win32-x64": "3.4.0",
+    "@koromix/koffi-win32-ia32": "3.4.0"
+  },
+  "devDependencies": {
+    "electron": "35.7.5",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.mpcq.player",
+    "productName": "MPC-Q",
+    "copyright": "Copyright © 2026 MPC-Q",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/mpv/current",
+        "to": "mpv",
+        "filter": ["**/*", "!*.zip"]
+      }
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64", "ia32"] },
+        { "target": "zip", "arch": ["x64", "ia32"] }
+      ],
+      "artifactName": "MPC-Q-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

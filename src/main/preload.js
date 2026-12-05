@@ -1,0 +1,77 @@
+'use strict';
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('mpcq', {
+  // 设置与配置
+  getSettings: () => ipcRenderer.invoke('app:get-settings'),
+  setSettings: (patch) => ipcRenderer.invoke('app:set-settings', patch),
+  resetSettings: () => ipcRenderer.invoke('app:reset-settings'),
+  getMpvConf: () => ipcRenderer.invoke('app:get-mpv-conf'),
+  setMpvConf: (text) => ipcRenderer.invoke('app:set-mpv-conf', text),
+  getInputConf: () => ipcRenderer.invoke('app:get-input-conf'),
+  setInputConf: (text) => ipcRenderer.invoke('app:set-input-conf', text),
+  listScripts: () => ipcRenderer.invoke('app:list-scripts'),
+  toggleScript: (file) => ipcRenderer.invoke('app:toggle-script', file),
+  openPath: (target) => ipcRenderer.invoke('app:open-path', target),
+  reloadConfig: () => ipcRenderer.invoke('app:reload-config'),
+
+  // 文件
+  openFileDialog: () => ipcRenderer.invoke('app:open-file-dialog'),
+  chooseDirectory: (title) => ipcRenderer.invoke('app:choose-directory', title),
+  openFiles: (files, append) => ipcRenderer.invoke('app:open-files', files, append),
+
+  // mpv 控制
+  mpv: (command, args) => ipcRenderer.invoke('app:mpv', command, args || []),
+  getProps: (names) => ipcRenderer.invoke('app:get-props', names),
+
+  // 窗口
+  windowAction: (action) => ipcRenderer.invoke('app:window', action),
+  isMaximized: () => ipcRenderer.invoke('app:is-maximized'),
+  videoVisibility: (visible) => ipcRenderer.invoke('app:video-visibility', visible),
+  focusMain: () => ipcRenderer.invoke('app:focus-main'),
+  version: () => ipcRenderer.invoke('app:version'),
+  getRecentFiles: () => ipcRenderer.invoke('app:get-recent-files'),
+  replayRecent: (index) => ipcRenderer.invoke('app:replay-recent', index),
+
+  // 播放区右键菜单与原生布局对齐
+  showContextMenu: (spec) => ipcRenderer.invoke('app:show-context-menu', spec),
+  reportVideoRect: (rect) => ipcRenderer.invoke('app:video-rect', rect),
+  debugLayout: () => ipcRenderer.invoke('app:debug-layout'),
+  getParentHwnd: () => ipcRenderer.invoke('app:get-parent-hwnd'),
+  simulateDrop: (paths) => ipcRenderer.invoke('app:simulate-drop', paths),
+  simulateRightClick: () => ipcRenderer.invoke('app:simulate-right-click'),
+  simulateRealRightClick: () => ipcRenderer.invoke('app:simulate-real-right-click'),
+  simulateHookRightClick: () => ipcRenderer.invoke('app:simulate-hook-right-click'),
+  simulateDoubleClick: () => ipcRenderer.invoke('app:simulate-double-click'),
+
+  // 拖放文件路径：Electron 32+ 推荐 webUtils.getPathForFile（f.path 在新版已被移除）。
+  getPathForFile: (file) => {
+    try { return webUtils.getPathForFile(file); } catch (e) { return file && file.path; }
+  },
+
+  // 独立浮层窗口（视频始终可见，浮层不再被原生窗口遮挡）
+  overlayShow: (kind, payload) => ipcRenderer.invoke('app:overlay-show', kind, payload),
+  overlayHide: () => ipcRenderer.invoke('app:overlay-hide'),
+  overlayAction: (id, payload) => ipcRenderer.invoke('app:overlay-action', id, payload),
+  overlayMouse: (enabled) => ipcRenderer.invoke('app:overlay-mouse', enabled),
+  onOverlayShow: (cb) => ipcRenderer.on('overlay:show', (_e, kind, payload) => cb(kind, payload)),
+  onOverlayHide: (cb) => ipcRenderer.on('overlay:hide', () => cb()),
+
+  // 独立设置窗口（普通窗口，不置顶、不透明）
+  settingsOpen: (section) => ipcRenderer.invoke('app:settings-open', section),
+  settingsClose: () => ipcRenderer.invoke('app:settings-close'),
+  settingsToast: (text) => ipcRenderer.invoke('app:settings-toast', text),
+  previewLanguage: (lang) => ipcRenderer.invoke('app:preview-language', lang),
+  onSettingsSection: (cb) => ipcRenderer.on('settings:section', (_e, section) => cb(section)),
+  onSettingsToast: (cb) => ipcRenderer.on('settings:toast', (_e, text) => cb(text)),
+  onLanguageChanged: (cb) => ipcRenderer.on('language:changed', (_e, lang) => cb(lang)),
+
+  // 事件
+  onMpvEvent: (cb) => ipcRenderer.on('mpv-event', (_e, type, data) => cb(type, data)),
+  onContextMenu: (cb) => ipcRenderer.on('mpv-event', (_e, type, data) => {
+    if (type === 'context-menu') cb(data);
+  }),
+  onMenuAction: (cb) => ipcRenderer.on('menu-action', (_e, action) => cb(action)),
+  onOverlayAction: (cb) => ipcRenderer.on('overlay-action', (_e, id, payload) => cb(id, payload)),
+  onContextAction: (cb) => ipcRenderer.on('context-action', (_e, id) => cb(id))
+});
