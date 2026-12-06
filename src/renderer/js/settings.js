@@ -26,7 +26,7 @@ const SECTIONS = {
           { key: 'playback.autoplayNext', label: '自动播放下一项', type: 'toggle' },
           { key: 'playback.loopMode', label: '循环模式', type: 'select', options: [['off', '不循环'], ['all', '列表循环'], ['one', '单文件循环']] },
           { key: 'playback.keepOpen', label: '播放结束后保持画面', type: 'toggle', desc: '对应 mpv 的 keep-open' },
-          { key: 'playback.rememberPos', label: '记忆播放进度', type: 'toggle', desc: '下次打开同一文件时提示继续播放' }
+          { key: 'playback.rememberPos', label: '记忆播放进度', type: 'toggle', desc: '下次打开同一文件自动从上次位置继续播放' }
         ]
       },
       {

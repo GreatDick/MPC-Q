@@ -111,6 +111,16 @@ function hasRecord() {
       typeof resumed['time-pos'] === 'number' && resumed['time-pos'] > 0.4,
       `before=${beforeStop['time-pos']} after=${resumed['time-pos']}`);
 
+    // 续播必须静默完成：不弹「从头/继续」面板，视频区也不被 330px 侧栏挤偏。
+    const layout = await jev(ws, 207, `JSON.stringify({
+      panel: document.body.classList.contains('side-panel-open'),
+      prompt: !!document.getElementById('resume-toast'),
+      marginRight: parseFloat(getComputedStyle(document.getElementById('video-area')).marginRight) || 0
+    })`);
+    check('续播不弹询问面板且视频区不偏移',
+      layout.panel === false && layout.prompt === false && layout.marginRight === 0,
+      JSON.stringify(layout));
+
     // 3. 关闭播放器再打开，仍能续播。
     await closeApp(app.child);
     app = null;

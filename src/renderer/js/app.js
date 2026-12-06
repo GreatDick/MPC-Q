@@ -118,16 +118,6 @@
     if (id === 'playlist-remove') { api.mpv('playlist-remove', [payload]); return; }
     if (id === 'playlist-add') { openDialog(true); return; }
     if (id === 'playlist-clear') { clearPlaylist(); return; }
-    if (id === 'resume-yes') {
-      api.mpv('seek', [player.resumePos, 'absolute', 'exact']);
-      player.showToast('已继续上次播放位置');
-      return;
-    }
-    if (id === 'resume-no') {
-      api.mpv('seek', [0, 'absolute', 'exact']);
-      player.showToast('已从头播放');
-      return;
-    }
   });
 
   // ---------- 键盘：常用键直接走 IPC 命令，其余按 mpv 原生 keypress 转发 ----------

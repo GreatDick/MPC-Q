@@ -7,8 +7,7 @@
 const EN = {
   // 通用
   '就绪': 'Ready', '播放中': 'Playing', '已暂停': 'Paused', '载入中…': 'Loading…',
-  '未打开文件': 'No file opened', '继续上次播放位置？': 'Resume from last position?',
-  '继续上次播放位置（': 'Resume from (', '未知': 'Unknown', '关闭': 'Close',
+  '未打开文件': 'No file opened', '未知': 'Unknown', '关闭': 'Close',
   '设置': 'Settings', '常规': 'General', '播放': 'Playback', '画面': 'Video',
   '音频': 'Audio', '字幕': 'Subtitles', '界面': 'Interface', '关于': 'About',
   '文件': 'File', '媒体': 'Media', '输出': 'Output', '解码': 'Decoding',
@@ -17,7 +16,7 @@ const EN = {
   '音轨': 'Audio track', '弹幕': 'Danmaku', '音量': 'Volume', '状态栏': 'Status bar',
   '播放列表': 'Playlist', '截图': 'Screenshot', '停止': 'Stop', '启用': 'Enable',
   '停用': 'Disable', '已启用': 'Enabled', '已停用': 'Disabled', '选择': 'Choose',
-  '清空': 'Clear', '继续': 'Resume', '自动': 'Auto', '从头播放': 'Play from start',
+  '清空': 'Clear', '自动': 'Auto',
   '（默认）': '(default)', '· 默认': '· default', '大厅': 'Lobby',
   'x64 (64 位)': 'x64 (64-bit)', 'x86 (32 位)': 'x86 (32-bit)',
 
@@ -34,7 +33,7 @@ const EN = {
 
   // 侧边面板 / 浮层
   '播放列表抽屉': 'Playlist drawer', '轨道选择菜单': 'Track menu',
-  '设置面板': 'Settings panel', '继续播放提示': 'Resume prompt',
+  '设置面板': 'Settings panel',
   '轻量提示': 'Toast', '底部控制栏': 'Bottom control bar',
   '顶部标题栏': 'Title bar', '显示播放列表': 'Show playlist',
   '双击项目播放 · 右键移除': 'Double-click to play · Right-click to remove',
@@ -44,7 +43,6 @@ const EN = {
   '弹幕开关已切换': 'Danmaku toggled', '弹幕插件未启用': 'Danmaku plugin not enabled',
   '已加载 XML 弹幕': 'XML danmaku loaded', '已加载字幕': 'Subtitle loaded',
   '已载入:': 'Loaded:', '截图已保存': 'Screenshot saved',
-  '已从头播放': 'Restarted from beginning', '已继续上次播放位置': 'Resumed last position',
   '正在播放': 'Now playing', '播放进度': 'Playback progress',
 
   // 设置窗口
@@ -62,8 +60,8 @@ const EN = {
   '循环模式': 'Loop mode', '不循环': 'Off', '列表循环': 'Loop playlist',
   '单文件循环': 'Loop file', '播放结束后保持画面': 'Keep window open after playback',
   '对应 mpv 的 keep-open': 'Maps to mpv keep-open',
-  '记忆播放进度': 'Remember playback position', '下次打开同一文件时提示继续播放':
-    'Prompt to resume when reopening the same file',
+  '记忆播放进度': 'Remember playback position', '下次打开同一文件自动从上次位置继续播放':
+    'Resume automatically from the last position when reopening the same file',
   '音量与速度': 'Volume & speed', '默认音量': 'Default volume',
   '最大音量': 'Maximum volume', '默认播放速度': 'Default playback speed',
   '画面渲染与解码选项，直接对应 mpv 原生属性。':

@@ -10,12 +10,10 @@ class PlayerController {
       'hwdec-current': 'no', 'core-idle': true
     };
     this.seeking = false;
-    this.resumePos = 0;
     this.onStateChange = null;
     this.onPlaylistChange = null;
     this.onFileLoaded = null;
     this.onEnded = null;
-    this.onResumePrompt = null;
 
     this.el = {
       play: document.getElementById('btn-play'),
@@ -99,14 +97,6 @@ class PlayerController {
       this.api.videoWheel(e.deltaY < 0 ? 5 : -5);
     }, { passive: false });
 
-    document.getElementById('resume-yes').addEventListener('click', () => {
-      if (window.__mpcqPanels) window.__mpcqPanels.hideAll();
-      this.api.mpv('seek', [this.resumePos, 'absolute', 'exact']);
-    });
-    document.getElementById('resume-no').addEventListener('click', () => {
-      if (window.__mpcqPanels) window.__mpcqPanels.hideAll();
-      this.api.mpv('seek', [0, 'absolute', 'exact']);
-    });
   }
 
   handleEvent(type, data) {
@@ -126,10 +116,6 @@ class PlayerController {
       this.onEnded && this.onEnded(data);
       this.el.centerHint.classList.remove('dim');
       this.api.videoVisibility(false);
-    } else if (type === 'resume-prompt') {
-      this.resumePos = data.position;
-      // 提示在独立浮层窗口显示，视频画面继续保持可见。
-      this.api.overlayShow('resume', { text: formatTime(data.position) });
     } else if (type === 'fullscreen-changed') {
       this.state.fullscreen = data;
       document.body.classList.toggle('fullscreen', data);

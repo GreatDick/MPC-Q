@@ -314,7 +314,6 @@ function bindMpvEvents() {
       if (currentFile) config.addRecentFile(currentFile);
       notifyUI('file-loaded', { path: currentFile });
       updateTitle();
-      maybeRestorePosition();
     });
   });
   mpv.on('file-ended', data => notifyUI('file-ended', data));
@@ -331,19 +330,6 @@ function updateTitle() {
   if (!mainWindow) return;
   const title = path.basename(currentFile || 'MPC-Q');
   mainWindow.setTitle(`${title} — MPC-Q`);
-}
-
-function maybeRestorePosition() {
-  if (!config.get('playback').rememberPos) return;
-  // mpv 恢复 watch_later 是文件加载后的异步 seek，立刻读 time-pos 可能还是 0。
-  setTimeout(() => {
-    if (!mpv || !mpv.ready) return;
-    mpv.getProperty('time-pos').then(pos => {
-      if (typeof pos !== 'number' || pos < 5) return;
-      // 由 renderer 唤起「继续播放」提示，避免打断用户。
-      notifyUI('resume-prompt', { position: pos });
-    }).catch(() => {});
-  }, 500);
 }
 
 function notifyUI(type, data) {

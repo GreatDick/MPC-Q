@@ -11,10 +11,9 @@
   const plPanel = document.getElementById('playlist-panel');
   const plItems = document.getElementById('playlist-items');
   const dropHint = document.getElementById('drop-hint');
-  const resumeToast = document.getElementById('resume-toast');
   const osdToast = document.getElementById('osd-toast');
   const about = document.getElementById('about-overlay');
-  const panels = [trackMenu, plPanel, about, resumeToast];
+  const panels = [trackMenu, plPanel, about];
   let toastTimer = null;
 
   function act(id, payload) {
@@ -30,7 +29,7 @@
   /** 打开一个侧边面板（视频区自动让位）。 */
   function show(kind) {
     hideAll();
-    const el = { track: trackMenu, playlist: plPanel, about, resume: resumeToast }[kind];
+    const el = { track: trackMenu, playlist: plPanel, about }[kind];
     if (!el) return;
     el.classList.remove('hidden');
     document.body.classList.add('side-panel-open');
@@ -85,8 +84,6 @@
   document.getElementById('btn-playlist-close').addEventListener('click', hideAll);
   document.getElementById('btn-pl-add').addEventListener('click', () => act('playlist-add'));
   document.getElementById('btn-pl-clear').addEventListener('click', () => act('playlist-clear'));
-  document.getElementById('resume-yes').addEventListener('click', () => { act('resume-yes'); hideAll(); });
-  document.getElementById('resume-no').addEventListener('click', () => { act('resume-no'); hideAll(); });
   document.getElementById('btn-about-close').addEventListener('click', hideAll);
 
   // ---------- 来自主窗口/其它模块的显示指令 ----------
@@ -101,10 +98,6 @@
         <span>架构</span><strong>${v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
         <span>内核</span><strong>mpv 0.42.0</strong>`;
       show('about');
-    } else if (kind === 'resume') {
-      document.getElementById('resume-text').textContent =
-        `继续上次播放位置（${payload && payload.text ? payload.text : ''}）？`;
-      show('resume');
     } else if (kind === 'drop-hint') {
       // 拖放时视频窗口已被临时隐藏，提示可以直接覆盖在视频区上。
       dropHint.classList.add('show');

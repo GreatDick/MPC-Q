@@ -1,6 +1,6 @@
 {
   "name": "mpc-q",
-  "version": "1.6.6",
+  "version": "1.6.7",
   "description": "MPC-Q - A modern mpv-based media player for Windows",
   "main": "src/main/index.js",
   "author": "MPC-Q",

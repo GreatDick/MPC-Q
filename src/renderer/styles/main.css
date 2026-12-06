@@ -366,7 +366,7 @@ body.settings-host .osd-toast { position: fixed; z-index: 200; bottom: 24px; lef
    mpv 原生视频 HWND 永远只覆盖缩小后的视频区，不会盖住任何 UI。 */
 body.side-panel-open #video-area { margin-right: 330px; }
 
-#playlist-panel, #track-menu, #about-overlay, #resume-toast {
+#playlist-panel, #track-menu, #about-overlay {
   position: absolute; right: 0; top: var(--titlebar-h);
   bottom: calc(var(--controlbar-h) + var(--statusbar-h));
   width: 330px; z-index: 30;
@@ -377,8 +377,6 @@ body.side-panel-open #video-area { margin-right: 330px; }
 #track-menu { min-width: 0; max-height: none; padding: 0; }
 #about-overlay { padding: 24px; display: block; background: rgba(20,20,27,.985); backdrop-filter: none; }
 #about-overlay .about-dialog { width: 100%; }
-#resume-toast { left: auto; top: var(--titlebar-h); transform: none; width: 330px; margin: 0; padding: 18px; }
-#resume-toast span { margin-bottom: 12px; line-height: 1.5; }
 /* 轻量提示放在控制栏内，视频原生窗口覆盖不到。 */
 .osd-toast { position: fixed; left: 50%; bottom: 14px; z-index: 60; }
 body.main-host #settings-overlay { display: none !important; }

@@ -11,7 +11,6 @@
   const plPanel = document.getElementById('playlist-panel');
   const plItems = document.getElementById('playlist-items');
   const dropHint = document.getElementById('drop-hint');
-  const resumeToast = document.getElementById('resume-toast');
   const osdToast = document.getElementById('osd-toast');
   const about = document.getElementById('about-overlay');
   let toastTimer = null;
@@ -21,7 +20,6 @@
     trackMenu.classList.add('hidden');
     plPanel.classList.add('hidden');
     dropHint.classList.remove('show');
-    resumeToast.classList.add('hidden');
     osdToast.classList.add('hidden');
     settings.overlay.classList.add('hidden');
     about.classList.add('hidden');
@@ -86,8 +84,6 @@
   document.getElementById('btn-pl-clear').addEventListener('click', () => act('playlist-clear'));
 
   // ---------- 其它浮层 ----------
-  document.getElementById('resume-yes').addEventListener('click', () => { act('resume-yes'); api.overlayHide(); });
-  document.getElementById('resume-no').addEventListener('click', () => { act('resume-no'); api.overlayHide(); });
   document.getElementById('btn-about-close').addEventListener('click', () => api.overlayHide());
   about.addEventListener('click', e => { if (e.target === about) api.overlayHide(); });
   settings.overlay.addEventListener('click', e => { if (e.target === settings.overlay) api.overlayHide(); });
@@ -109,9 +105,6 @@
       openLayer(about, true);
     } else if (kind === 'drop-hint') {
       openLayer(dropHint, false);
-    } else if (kind === 'resume') {
-      document.getElementById('resume-text').textContent = `继续上次播放位置（${payload && payload.text ? payload.text : ''}）？`;
-      openLayer(resumeToast, true);
     } else if (kind === 'toast') {
       osdToast.textContent = String(payload && payload.text ? payload.text : payload || '');
       osdToast.classList.remove('hidden');
