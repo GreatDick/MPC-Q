@@ -204,7 +204,13 @@ class MpvController extends EventEmitter {
   playlist() { return this.getProperty('playlist'); }
   loadPlaylist(files, mode = 'replace') {
     if (mode === 'replace') {
-      return this.command('playlist-clear').then(() => this._appendMany(files));
+      if (!files.length) return this.command('playlist-clear').catch(() => {});
+      // keep-open=yes 下 playlist-clear 清不掉当前项，再 append + play-index 0
+      // 会播回旧视频。用 mpv 原生 loadfile ... replace 原子替换当前项，
+      // 避免 remove/clear/append 多步操作打乱视频子窗口与键盘焦点。
+      const [first, ...rest] = files;
+      return this.command('loadfile', first, 'replace')
+        .then(() => rest.reduce((p, f) => p.then(() => this.command('loadfile', f, 'append')), Promise.resolve()));
     }
     return this._appendMany(files);
   }

@@ -13,6 +13,7 @@ const ROOT = path.join(__dirname, '..');
 const PORT = 9256;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/ffmpeg-test.mp4';
+const OTHER = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
 const results = [];
 function check(name, ok, detail) {
   results.push({ name, ok });
@@ -79,6 +80,15 @@ const ev = (ws, id, expr) => cdp(ws, id, 'Runtime.evaluate', { expression: expr,
       if (typeof st0.pos === 'number' && st0.pos > 0) break;
     }
     check('基线播放正常', typeof st0.pos === 'number' && st0.pos > 0, JSON.stringify(st0));
+
+    // === 0. 跨文件切换：新打开的必须真是新文件，不能留在旧视频 ===
+    await ev(ws, 160, `window.mpcq.openFiles([${JSON.stringify(OTHER)}], false); true`);
+    await sleep(1800);
+    const switched = JSON.parse(await ev(ws, 161, `(async()=>JSON.stringify(await window.mpcq.getProps(['path'])))()`));
+    check('打开新文件确实切换到新视频',
+      typeof switched.path === 'string' && /live-fixcopy\.mp4$/i.test(switched.path), JSON.stringify(switched));
+    await ev(ws, 162, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await sleep(1200);
 
     // === 1. OS 真实右键 ===
     const layout = JSON.parse(await ev(ws, 200, `JSON.stringify({screen:{x:window.screenX,y:window.screenY}, v:(()=>{const r=document.getElementById('video-area').getBoundingClientRect();return {l:r.left,t:r.top,r:r.right,b:r.bottom};})()})`));

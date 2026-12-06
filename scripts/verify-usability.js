@@ -14,6 +14,8 @@ const koffi = require('koffi');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9271;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/ffmpeg-test.mp4';
+// 空格测试要用足够长的片子：2 秒短片会在点击前播完，keep-open 下 pause 会被强制保持。
+const LONG_MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail) {
@@ -24,7 +26,13 @@ const user32 = koffi.load('user32.dll');
 const keybd_event = user32.func('void __stdcall keybd_event(uint8 bVk, uint8 bScan, uint32 dwFlags, uintptr_t dwExtraInfo)');
 const mouse_event = user32.func('void __stdcall mouse_event(uint32 dwFlags, uint32 dx, uint32 dy, uint32 dwData, uintptr_t dwExtraInfo)');
 const SetCursorPos = user32.func('bool __stdcall SetCursorPos(int X, int Y)');
-function clickLeft(x, y) { SetCursorPos(x, y); mouse_event(0x0002, 0, 0, 0, 0n); mouse_event(0x0004, 0, 0, 0, 0n); }
+// 播放器用 8ms 轮询识别左键以夺回键盘焦点；瞬发点击会被漏掉，必须按住 ~70ms。
+async function clickLeft(x, y) {
+  SetCursorPos(x, y);
+  mouse_event(0x0002, 0, 0, 0, 0n);
+  await sleep(70);
+  mouse_event(0x0004, 0, 0, 0, 0n);
+}
 function pressKey(vk) { keybd_event(vk, 0, 0, 0n); keybd_event(vk, 0, 2, 0n); }
 
 async function cdp(ws, id, method, params) {
@@ -176,12 +184,12 @@ async function elemCenter(ws, id, selector) {
       return JSON.stringify({x:window.screenX+(r.x+r.width/2),y:window.screenY+(r.y+r.height/2)});
     })()`);
     // 重新载入媒体，避免测试过程中短片已到末尾（keep-open 会立即把 pause 设回 true）。
-    await ev(wsM, 207, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}],false)`);
+    await ev(wsM, 207, `window.mpcq.openFiles([${JSON.stringify(LONG_MEDIA)}],false)`);
     await sleep(1500);
     await ev(wsM, 209, `window.mpcq.mpv('set_property',['pause',true])`);
     await sleep(400);
     const pauseBefore = await ev(wsM, 211, `window.__mpcq.player.state.pause`);
-    clickLeft(Math.round(layout.x), Math.round(layout.y));
+    await clickLeft(Math.round(layout.x), Math.round(layout.y));
     await sleep(450);
     pressKey(0x20);
     await sleep(900);
