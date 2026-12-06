@@ -55,8 +55,8 @@ class PlayerController {
         this.showToast('没有可重新播放的最近视频');
       }
     });
-    document.getElementById('btn-prev').addEventListener('click', () => this.api.mpv('playlist-prev', ['force']));
-    document.getElementById('btn-next').addEventListener('click', () => this.api.mpv('playlist-next', ['force']));
+    document.getElementById('btn-prev').addEventListener('click', () => this.api.playlistStep(-1));
+    document.getElementById('btn-next').addEventListener('click', () => this.api.playlistStep(1));
     document.getElementById('btn-stop').addEventListener('click', () => this.stop());
     document.getElementById('btn-mute').addEventListener('click', () => this.toggleMute());
     document.getElementById('btn-danmaku').addEventListener('click', () => {
@@ -103,6 +103,16 @@ class PlayerController {
   }
 
   handleEvent(type, data) {
+    if (type === 'settings-changed') {
+      // 设置窗口点「保存并应用」后，状态栏与右键菜单状态必须立即跟着变。
+      if (data && data.interface) {
+        const bar = document.getElementById('statusbar');
+        if (bar) bar.style.display = data.interface.showStatusBar ? '' : 'none';
+      }
+      if (data && data.playback) this.state.autoplayNext = !!data.playback.autoplayNext;
+      window.dispatchEvent(new Event('resize'));
+      return;
+    }
     if (type === 'property') {
       const { name, value } = data;
       this.state[name] = value;

@@ -53,12 +53,15 @@ const EN = {
   '下次启动时恢复上次的窗口布局': 'Restore the last window layout at startup',
   '启动时全屏': 'Start in fullscreen', '单实例运行': 'Single instance',
   '从文件管理器打开文件时复用已有窗口': 'Reuse the existing window when opening files from Explorer',
+  '从文件管理器打开文件时复用已有窗口（重启后生效）': 'Reuse the existing window when opening files from Explorer (restart required)',
   '应用的启动行为与基础选项。所有 mpv 原生配置在「插件与配置」中单独管理。':
     'Startup behavior and basic options. All native mpv settings are managed under Plugins & Config.',
   '控制播放行为、音量与进度记忆。': 'Playback behavior, volume and resume settings.',
   '播放行为': 'Playback behavior', '自动播放下一项': 'Auto-play next item',
+  '关闭后播放结束停在当前文件': 'When off, stay on the current file at the end',
   '循环模式': 'Loop mode', '不循环': 'Off', '列表循环': 'Loop playlist',
-  '单文件循环': 'Loop file', '播放结束后保持画面': 'Keep window open after playback',
+  '单文件循环': 'Loop file', '与右键菜单中的循环模式同步': 'Synced with the loop mode in the right-click menu',
+  '播放结束后保持画面': 'Keep window open after playback',
   '对应 mpv 的 keep-open': 'Maps to mpv keep-open',
   '记忆播放进度': 'Remember playback position', '下次打开同一文件自动从上次位置继续播放':
     'Resume automatically from the last position when reopening the same file',

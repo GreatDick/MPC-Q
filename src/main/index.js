@@ -20,10 +20,13 @@ let videoRect = null; // 渲染进程上报的 #video-area 实际位置（CSS �
 let stoppedByUser = false; // 用户按「停止」后置位：下次双击播放最近一个视频
 let lastDoubleClickAction = null; // 最近一次双击的分支，供端到端验收读取
 let lastWheelAction = null; // 最近一次播放区滚轮动作，供端到端验收读取
+let lastPlaylistStepAction = null; // 最近一次上一项/下一项的来源，供端到端验收读取
+let loudnormApplied = false; // 响度归一化滤镜是否已挂到 mpv
 
 const TOP_BAR = 44;
 const BOTTOM_BAR = 78;
 const STATUS_BAR = 26;
+const LOUDNORM_FILTER = 'lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]';
 
 // ---------- 单实例 ----------
 const gotLock = app.requestSingleInstanceLock();
@@ -106,6 +109,8 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+    // 「启动时全屏」必须真正作用到 Electron 顶层窗口；mpv 自己全屏会脱离 --wid。
+    if (config.get('general').autoFullscreen) mainWindow.setFullScreen(true);
     layoutVideo();
   });
 
@@ -253,6 +258,7 @@ function initMpv() {
   });
 
   mpv = new MpvController();
+  loudnormApplied = false;
   bindMpvEvents();
   mpv.start({
     mpvExe: exe,
@@ -353,20 +359,37 @@ function notifyUI(type, data) {
   }
 }
 
+function applyVolumeNormalization(enabled) {
+  if (!mpv || !mpv.ready) return;
+  if (enabled && !loudnormApplied) {
+    mpv.command('af', 'add', LOUDNORM_FILTER).then(() => { loudnormApplied = true; }).catch(() => {});
+  } else if (!enabled && loudnormApplied) {
+    mpv.command('af', 'remove', LOUDNORM_FILTER).then(() => { loudnormApplied = false; }).catch(() => {});
+  }
+}
+
 function applySettingsToMpv() {
   if (!mpv || !mpv.ready) return;
   const s = config.get();
   const set = (k, v) => mpv.setProperty(k, v).catch(() => {});
   set('volume', s.playback.defaultVolume);
+  set('volume-max', s.playback.maxVolume || 150);
   set('speed', s.playback.speed);
-  set('keep-open', s.playback.keepOpen ? 'yes' : 'no');
+  // keep-open=yes 会在播完时跳到下一项；always 则停在当前文件。
+  // 这样「自动播放下一项」与「播放结束后保持画面」都真正生效。
+  set('keep-open', !s.playback.keepOpen ? 'no' : (s.playback.autoplayNext ? 'yes' : 'always'));
+  const loopMode = s.playback.loopMode || 'off';
+  set('loop-file', loopMode === 'one' ? 'inf' : 'no');
+  set('loop-playlist', loopMode === 'all' ? 'inf' : 'no');
   // 续播记录统一由播放器在「停止/退出」时显式写入；让 mpv 自动保存
   // 会在片尾竞态写回位置，导致播完重开偶发续播而不是从头播放。
   set('save-position-on-quit', 'no');
   set('hwdec', s.video.hwdec);
   set('vo', s.video.vo);
   set('keepaspect', s.video.keepaspect ? 'yes' : 'no');
+  set('deinterlace', s.video.deinterlace ? 'yes' : 'no');
   set('screenshot-format', s.video.screenshotFormat);
+  set('screenshot-directory', s.advanced.screenshotDir);
   set('sub-auto', s.subtitle.autoLoad ? 'fuzzy' : 'no');
   set('sub-font-size', s.subtitle.fontSize);
   set('sub-color', s.subtitle.color);
@@ -375,7 +398,10 @@ function applySettingsToMpv() {
   set('sub-codepage', s.subtitle.encoding);
   set('osc', s.interface.showOsc ? 'yes' : 'no');
   set('cursor-autohide', s.interface.cursorAutoHide ? 1000 : 'no');
-  if (s.audio.volumeNormalize) set('volume-normalize', 'yes');
+  set('audio-device', s.audio.audioDevice || 'auto');
+  const channels = { '2': 'stereo', '6': '5.1', '8': '7.1', auto: 'auto' };
+  set('audio-channels', channels[String(s.audio.channels)] || s.audio.channels);
+  applyVolumeNormalization(!!s.audio.volumeNormalize);
 }
 
 /** 打开文件选择框，返回用户选择的文件（双击空白处与菜单共用）。 */
@@ -439,19 +465,78 @@ function appendFiles(files) {
   mpv.loadPlaylist(files, 'append').then(() => mpv.playlist()).then(pl => notifyUI('playlist-changed', pl));
 }
 
+const SIBLING_VIDEO = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts|m2ts|vob|rmvb|rm|mts|m2v|f4v|ogv|divx|asf)$/i;
+
+/** 按自然数序取同目录视频，供单文件的上一项/下一项使用。 */
+function siblingVideos(filePath) {
+  if (!filePath || URL_RE.test(filePath)) return [];
+  try {
+    const dir = path.dirname(filePath);
+    return fs.readdirSync(dir)
+      .filter(name => SIBLING_VIDEO.test(path.extname(name)))
+      .map(name => path.join(dir, name))
+      .sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' }));
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
+ * 上一项/下一项：
+ * - 播放列表里有多项时，按列表顺序切换（到边界后循环）。
+ * - 只有一个文件时，按当前文件所在目录的自然数序找到上一个/下一个视频。
+ */
+function stepPlaylist(direction) {
+  const step = direction >= 0 ? 1 : -1;
+  if (!mpv || !mpv.ready) return Promise.resolve('none');
+  return Promise.all([
+    mpv.getProperty('playlist'), mpv.getProperty('playlist-pos'), mpv.getProperty('path')
+  ]).then(([pl, pos, currentPath]) => {
+    const list = Array.isArray(pl) ? pl : [];
+    if (list.length > 1) {
+      const from = typeof pos === 'number' && pos >= 0 ? pos : 0;
+      const target = (from + step + list.length) % list.length;
+      lastPlaylistStepAction = 'playlist';
+      return mpv.command('playlist-play-index', target)
+        .then(() => mpv.setProperty('pause', false))
+        .then(() => lastPlaylistStepAction);
+    }
+    const siblings = siblingVideos(currentPath);
+    if (siblings.length <= 1) {
+      lastPlaylistStepAction = 'none';
+      return lastPlaylistStepAction;
+    }
+    const idx = siblings.findIndex(f => path.resolve(f) === path.resolve(currentPath || ''));
+    if (idx < 0) {
+      lastPlaylistStepAction = 'none';
+      return lastPlaylistStepAction;
+    }
+    const target = siblings[(idx + step + siblings.length) % siblings.length];
+    lastPlaylistStepAction = 'sibling';
+    openFiles([target]);
+    return lastPlaylistStepAction;
+  }).catch(() => {
+    lastPlaylistStepAction = 'none';
+    return lastPlaylistStepAction;
+  });
+}
+
 // ---------- IPC ----------
 function registerIpc() {
   ipcMain.handle('app:get-settings', () => config.get());
   ipcMain.handle('app:set-settings', (_e, patch) => {
-    config.save(patch);
+    const saved = config.save(patch);
     applySettingsToMpv();
     layoutVideo();
-    return config.get();
+    notifyUI('settings-changed', saved);
+    return saved;
   });
   ipcMain.handle('app:reset-settings', () => {
-    config.reset();
+    const saved = config.reset();
     applySettingsToMpv();
-    return config.get();
+    layoutVideo();
+    notifyUI('settings-changed', saved);
+    return saved;
   });
   ipcMain.handle('app:get-mpv-conf', () => config.readMpvConf());
   ipcMain.handle('app:set-mpv-conf', (_e, text) => { config.writeMpvConf(text); return true; });
@@ -501,6 +586,7 @@ function registerIpc() {
   ipcMain.handle('app:open-files', (_e, files, append) => {
     if (append) appendFiles(files); else openFiles(files);
   });
+  ipcMain.handle('app:playlist-step', (_e, direction) => stepPlaylist(Number(direction) || 0));
   ipcMain.handle('app:choose-directory', async (_e, title) => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: title || '选择目录', properties: ['openDirectory', 'createDirectory']
@@ -580,6 +666,8 @@ function registerIpc() {
     scaleFactor: scaleFactor(),
     lastDoubleClickAction,
     lastWheelAction,
+    lastPlaylistStepAction,
+    mainFullscreen: mainWindow ? mainWindow.isFullScreen() : null,
     stoppedByUser,
     eofReached: mpv ? mpv.eofReached : null,
     videoRect

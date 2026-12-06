@@ -73,6 +73,7 @@ class ContextMenu {
         this.sep(),
         this.sub('播放速度', [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map(v =>
           this.radio(`${v}×`, `speed:${v}`, Math.abs(speed - v) < 0.01), playing)),
+        this.check('自动播放下一项', 'autoplay-next', !!s.autoplayNext),
         this.sub('循环模式', [
           this.radio('不循环', 'loop:off', loopMode === 'off'),
           this.radio('单文件循环', 'loop:file', loopMode === 'file'),
@@ -177,8 +178,8 @@ class ContextMenu {
 
     if (id === 'toggle-pause') return mpv('cycle', ['pause']);
     if (id === 'stop') return this.h.stop();
-    if (id === 'prev') return mpv('playlist-prev', ['force']);
-    if (id === 'next') return mpv('playlist-next', ['force']);
+    if (id === 'prev') return api.playlistStep(-1);
+    if (id === 'next') return api.playlistStep(1);
     if (id === 'playlist-clear') return this.h.clearPlaylist();
     if (id === 'fullscreen') return this.h.player.fullscreen();
     if (id === 'mute') return mpv('cycle', ['mute']);
@@ -189,8 +190,12 @@ class ContextMenu {
     if (id.startsWith('speed:')) return mpv('set_property', ['speed', Number(id.slice(6))]);
     if (id.startsWith('loop:')) {
       const mode = id.slice(5);
-      await mpv('set_property', ['loop-file', mode === 'file' ? 'inf' : 'no']);
-      return mpv('set_property', ['loop-playlist', mode === 'playlist' ? 'inf' : 'no']);
+      // 右键菜单与偏好设置共享同一份配置，否则菜单改了、设置页又改回去。
+      return api.setSettings({ playback: { loopMode: mode } });
+    }
+    if (id === 'autoplay-next') {
+      const current = await api.getSettings();
+      return api.setSettings({ playback: { autoplayNext: !current.playback.autoplayNext } });
     }
     if (id.startsWith('screenshot:')) return mpv('screenshot', [id.slice(11)]);
     if (id.startsWith('aspect:')) return mpv('set_property', ['video-aspect-override', Number(id.slice(7))]);

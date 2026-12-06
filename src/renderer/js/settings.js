@@ -11,7 +11,7 @@ const SECTIONS = {
           { key: 'general.language', label: '界面语言', type: 'select', options: [['zh-CN', '简体中文'], ['en-US', 'English']] },
           { key: 'general.rememberWindow', label: '记住窗口位置与大小', type: 'toggle', desc: '下次启动时恢复上次的窗口布局' },
           { key: 'general.autoFullscreen', label: '启动时全屏', type: 'toggle' },
-          { key: 'general.singleInstance', label: '单实例运行', type: 'toggle', desc: '从文件管理器打开文件时复用已有窗口' }
+          { key: 'general.singleInstance', label: '单实例运行', type: 'toggle', desc: '从文件管理器打开文件时复用已有窗口（重启后生效）' }
         ]
       }
     ]
@@ -23,8 +23,8 @@ const SECTIONS = {
       {
         title: '播放行为',
         rows: [
-          { key: 'playback.autoplayNext', label: '自动播放下一项', type: 'toggle' },
-          { key: 'playback.loopMode', label: '循环模式', type: 'select', options: [['off', '不循环'], ['all', '列表循环'], ['one', '单文件循环']] },
+          { key: 'playback.autoplayNext', label: '自动播放下一项', type: 'toggle', desc: '关闭后播放结束停在当前文件' },
+          { key: 'playback.loopMode', label: '循环模式', type: 'select', options: [['off', '不循环'], ['all', '列表循环'], ['one', '单文件循环']], desc: '与右键菜单中的循环模式同步' },
           { key: 'playback.keepOpen', label: '播放结束后保持画面', type: 'toggle', desc: '对应 mpv 的 keep-open' },
           { key: 'playback.rememberPos', label: '记忆播放进度', type: 'toggle', desc: '下次打开同一文件自动从上次位置继续播放' }
         ]

@@ -96,8 +96,8 @@
     if (action === 'open') openDialog();
     if (action === 'open-folder') openDialog(true);
     if (action === 'toggle-pause') player.togglePause();
-    if (action === 'next') api.mpv('playlist-next', ['force']);
-    if (action === 'prev') api.mpv('playlist-prev', ['force']);
+    if (action === 'next') api.playlistStep(1);
+    if (action === 'prev') api.playlistStep(-1);
     if (action === 'fullscreen') player.fullscreen();
     if (action === 'screenshot') player.screenshot();
     if (action === 'settings') api.settingsOpen();
@@ -130,8 +130,6 @@
     'LEFT': ['seek', '-5', 'relative', 'exact'],
     'UP': ['seek', '60', 'relative', 'exact'],
     'DOWN': ['seek', '-60', 'relative', 'exact'],
-    'ENTER': ['playlist-next', 'force'],
-    'BS': ['playlist-prev', 'force'],
     'ESC': ['set_property', 'fullscreen', false],
     'm': ['cycle', 'mute'],
     'M': ['cycle', 'mute'],
@@ -179,6 +177,10 @@
     if (e.key === 'Escape' && player.state.fullscreen) { e.preventDefault(); player.fullscreen(); return; }
     if (e.key === 'F' || e.key === 'f') { e.preventDefault(); player.fullscreen(); return; }
     if (e.key === 'F11') { e.preventDefault(); player.fullscreen(); return; }
+
+    // Enter/Backspace 走同目录感知的上一项/下一项，而不是裸 playlist-next。
+    if (e.key === 'Enter') { e.preventDefault(); api.playlistStep(1); return; }
+    if (e.key === 'Backspace') { e.preventDefault(); api.playlistStep(-1); return; }
 
     const key = mpvKey(e);
     // Tab 必须阻止浏览器默认焦点遍历，否则按下后会跳到下一个控件并打断信息面板。
@@ -262,6 +264,7 @@
     document.documentElement.style.setProperty('--accent', s.interface.accent || '#7c6cff');
     if (s.interface.showStatusBar) document.getElementById('statusbar').style.display = '';
     else document.getElementById('statusbar').style.display = 'none';
+    player.state.autoplayNext = !!s.playback.autoplayNext;
   });
   api.getProps(['volume', 'pause', 'duration', 'time-pos', 'playlist', 'track-list',
     'speed', 'mute', 'media-title', 'aid', 'sid', 'fullscreen', 'hwdec-current',

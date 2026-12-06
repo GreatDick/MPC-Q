@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('mpcq', {
   // mpv 控制
   mpv: (command, args) => ipcRenderer.invoke('app:mpv', command, args || []),
   getProps: (names) => ipcRenderer.invoke('app:get-props', names),
+  playlistStep: (direction) => ipcRenderer.invoke('app:playlist-step', direction),
 
   // 窗口
   windowAction: (action) => ipcRenderer.invoke('app:window', action),
