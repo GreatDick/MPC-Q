@@ -86,6 +86,8 @@ keepaspect=yes
 # 播放行为
 keep-open=yes
 input-default-bindings=yes
+# 退出时保存播放位置，下次打开同一文件自动续播
+save-position-on-quit=yes
 
 # 截图
 screenshot-format=png
@@ -158,6 +160,23 @@ function ensureStatsStyle(dir) {
   } catch (e) { /* 只读配置目录时跳过 */ }
 }
 
+/** 老版本升级：给已有 mpv.conf 补上退出保存位置，不覆盖用户已有设置。 */
+function ensureSavePositionConfig(dir) {
+  try {
+    const conf = path.join(dir, 'mpv.conf');
+    if (!fs.existsSync(conf)) {
+      fs.writeFileSync(conf, DEFAULT_MPV_CONF, 'utf8');
+      return;
+    }
+    const text = fs.readFileSync(conf, 'utf8');
+    // 显式写了 yes/no 就尊重用户；只有缺这一行时才补。
+    if (!/^\s*save-position-on-quit\s*=/m.test(text)) {
+      fs.appendFileSync(conf,
+        '\n# 退出时记住播放位置，下次打开同一文件自动续播\nsave-position-on-quit=yes\n', 'utf8');
+    }
+  } catch (e) { /* 只读配置目录时跳过 */ }
+}
+
 /** 老版本升级：补齐 Tab 信息面板与双击暂停绑定，不覆盖用户自定义按键。 */
 function ensureInputBindings(dir) {
   try {
@@ -202,16 +221,21 @@ class ConfigManager {
     ensureDir(MPV_CONFIG_DIR);
     ensureDir(path.join(MPV_CONFIG_DIR, 'scripts'));
     ensureDir(path.join(MPV_CONFIG_DIR, 'script-opts'));
+    // mpv 把续播记录写进 watch_later 子目录，预先建好避免只读环境下创建失败。
+    ensureDir(path.join(MPV_CONFIG_DIR, 'watch_later'));
     ensureDir(this.settings.advanced.screenshotDir || DEFAULT_SCREENSHOT_DIR);
     const conf = path.join(MPV_CONFIG_DIR, 'mpv.conf');
     const input = path.join(MPV_CONFIG_DIR, 'input.conf');
     if (!fs.existsSync(conf)) fs.writeFileSync(conf, DEFAULT_MPV_CONF, 'utf8');
     if (!fs.existsSync(input)) fs.writeFileSync(input, DEFAULT_INPUT_CONF, 'utf8');
+    ensureSavePositionConfig(MPV_CONFIG_DIR);
     ensureInputBindings(MPV_CONFIG_DIR);
     ensureStatsStyle(MPV_CONFIG_DIR);
     this.installBundledPlugins(MPV_CONFIG_DIR);
     const custom = this.getMpvConfigDir();
     if (custom && path.resolve(custom) !== path.resolve(MPV_CONFIG_DIR)) {
+      ensureDir(path.join(custom, 'watch_later'));
+      ensureSavePositionConfig(custom);
       ensureInputBindings(custom);
       ensureStatsStyle(custom);
       this.installBundledPlugins(custom);

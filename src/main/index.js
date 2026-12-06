@@ -335,11 +335,15 @@ function updateTitle() {
 
 function maybeRestorePosition() {
   if (!config.get('playback').rememberPos) return;
-  mpv.getProperty('time-pos').then(pos => {
-    if (typeof pos !== 'number' || pos < 5) return;
-    // 由 renderer 唤起「继续播放」提示，避免打断用户。
-    notifyUI('resume-prompt', { position: pos });
-  });
+  // mpv 恢复 watch_later 是文件加载后的异步 seek，立刻读 time-pos 可能还是 0。
+  setTimeout(() => {
+    if (!mpv || !mpv.ready) return;
+    mpv.getProperty('time-pos').then(pos => {
+      if (typeof pos !== 'number' || pos < 5) return;
+      // 由 renderer 唤起「继续播放」提示，避免打断用户。
+      notifyUI('resume-prompt', { position: pos });
+    }).catch(() => {});
+  }, 500);
 }
 
 function notifyUI(type, data) {
@@ -355,6 +359,7 @@ function applySettingsToMpv() {
   set('volume', s.playback.defaultVolume);
   set('speed', s.playback.speed);
   set('keep-open', s.playback.keepOpen ? 'yes' : 'no');
+  set('save-position-on-quit', s.playback.rememberPos ? 'yes' : 'no');
   set('hwdec', s.video.hwdec);
   set('vo', s.video.vo);
   set('keepaspect', s.video.keepaspect ? 'yes' : 'no');
@@ -462,12 +467,20 @@ function registerIpc() {
     if (p && fs.existsSync(p)) shell.openPath(p);
   });
   ipcMain.handle('app:open-file-dialog', () => pickMediaFiles());
-  ipcMain.handle('app:signal-stop', () => {
-    // 用户显式停止：清空播放列表并记住状态，下次双击播放上一个视频。
+  ipcMain.handle('app:signal-stop', async () => {
+    // 用户显式停止：先记住当前播放点，再清空播放列表。
+    // write-watch-later-config 必须在卸载文件之前调用，否则位置丢失。
     stoppedByUser = true;
+    if (mpv && mpv.ready && config.get('playback').rememberPos) {
+      try { await mpv.savePosition(); } catch (e) { /* 无文件时忽略 */ }
+    }
     currentFile = '';
     updateTitle();
-    if (mpv && mpv.ready) mpv.command('playlist-clear').catch(() => {});
+    if (mpv && mpv.ready) {
+      // keep-open 下 playlist-clear 可能保留当前项，先显式移除当前项。
+      try { await mpv.command('playlist-remove', 'current'); } catch (e) { /* 忽略 */ }
+      try { await mpv.command('playlist-clear'); } catch (e) { /* 忽略 */ }
+    }
     return true;
   });
   ipcMain.handle('app:simulate-wheel', (_e, delta) => {
@@ -693,4 +706,20 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => { app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
-app.on('before-quit', () => { if (mpv) mpv.quit(); if (videoContainer) videoContainer.destroy(); });
+// 退出前先让 mpv 把播放位置写进 watch_later，再真正退出应用。
+// 用 app.exit() 收尾避免再次触发 before-quit 形成循环。
+let quitting = false;
+app.on('before-quit', event => {
+  if (quitting) return;
+  const remember = config ? config.get('playback').rememberPos !== false : true;
+  if (!mpv || !mpv.proc || mpv.proc.exitCode !== null || !mpv.connected) {
+    if (videoContainer) videoContainer.destroy();
+    return;
+  }
+  event.preventDefault();
+  quitting = true;
+  mpv.quit(remember).finally(() => {
+    if (videoContainer) videoContainer.destroy();
+    app.exit();
+  });
+});

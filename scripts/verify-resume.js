@@ -1,0 +1,150 @@
+#!/usr/bin/env node
+/**
+ * 验收续播：
+ *  1) 播放中按「停止」会把播放点写入 watch_later，不关闭播放器重播能续播
+ *  2) 关闭播放器再打开同一文件也能续播
+ *  3) 关闭「记住播放位置」后不写续播记录
+ */
+const { spawn } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const ROOT = path.join(__dirname, '..');
+const PORT = 9298;
+const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok });
+  console.log(`${ok ? '[PASS]' : '[FAIL]'} ${name}${detail !== undefined ? ' -> ' + detail : ''}`);
+}
+
+async function cdp(ws, id, method, params) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('CDP timeout ' + id)), 12000);
+    const handler = event => {
+      let msg; try { msg = JSON.parse(event.data); } catch (e) { return; }
+      if (msg.id !== id) return;
+      clearTimeout(timer); ws.removeEventListener('message', handler);
+      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+      else resolve(msg.result && msg.result.result !== undefined ? msg.result.result.value : msg.result);
+    };
+    ws.addEventListener('message', handler);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+const ev = (ws, id, expr) => cdp(ws, id, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+const jev = async (ws, id, expr) => { const raw = await ev(ws, id, expr); try { return JSON.parse(raw); } catch (e) { return {}; } };
+async function openWs(url) { const ws = new WebSocket(url); await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; }); return ws; }
+async function targetOf(predicate, timeout = 30000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    try { const list = await fetch(`http://127.0.0.1:${PORT}/json`).then(r => r.json()); const f = list.find(predicate); if (f) return f; }
+    catch (e) { /* retry */ }
+    await sleep(250);
+  }
+  return null;
+}
+async function launch(env) {
+  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const cwd = process.env.MPCQ_CWD || ROOT;
+  const baseArgs = process.env.MPCQ_EXE ? [] : ['.'];
+  const child = spawn(exe, [...baseArgs, `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
+    { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let logs = '';
+  child.stdout.on('data', d => { logs += d; }); child.stderr.on('data', d => { logs += d; });
+  const target = await targetOf(t => t.type === 'page' && t.url.includes('index.html'));
+  if (!target) throw new Error('main page missing: ' + logs.slice(-2000));
+  const ws = await openWs(target.webSocketDebuggerUrl);
+  for (let i = 0; i < 60; i++) { if (await ev(ws, 100 + i, `!!window.__mpcq && !!window.__mpcq.player`)) break; await sleep(300); }
+  await sleep(600);
+  return { child, ws };
+}
+async function closeApp(child) {
+  if (!child || child.exitCode !== null) return;
+  await new Promise(r => { child.once('exit', r); setTimeout(r, 8000); child.kill(); });
+}
+function watchLaterDir() {
+  return path.join(process.env.APPDATA || '', 'MPC-Q', 'mpv', 'watch_later');
+}
+function clearRecords() {
+  const dir = watchLaterDir();
+  if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir)) { try { fs.unlinkSync(path.join(dir, f)); } catch (e) {} }
+}
+function hasRecord() {
+  const dir = watchLaterDir();
+  if (!fs.existsSync(dir)) return false;
+  return fs.readdirSync(dir).some(f => { try { return /start=\d/.test(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { return false; } });
+}
+
+(async () => {
+  let app = null;
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
+  try {
+    // 首次启动让应用建好 watch_later 目录，再清空历史记录。
+    clearRecords();
+    app = await launch(env);
+    const ws = app.ws;
+
+    // 1. 播放到可记忆位置，按「停止」，检查记录写入。
+    await ev(ws, 200, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await sleep(1800);
+    await ev(ws, 201, `window.mpcq.mpv('set_property',['pause',true]); true`);
+    await sleep(200);
+    const beforeStop = await jev(ws, 202, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos'])))()`);
+    check('播放中取得播放点', typeof beforeStop['time-pos'] === 'number' && beforeStop['time-pos'] > 0.3,
+      JSON.stringify(beforeStop));
+
+    await ev(ws, 203, `window.mpcq.signalStop(); true`);
+    await sleep(700);
+    check('停止后写入续播记录', hasRecord(), `dir=${watchLaterDir()}`);
+    const afterStop = await jev(ws, 204, `(async()=>JSON.stringify(await window.mpcq.getProps(['path','playlist'])))()`);
+    check('停止后播放列表已清空',
+      !afterStop.path && Array.isArray(afterStop.playlist) && afterStop.playlist.length === 0,
+      JSON.stringify(afterStop));
+
+    // 2. 不关闭播放器，重新打开同一文件，应从停止处继续。
+    await ev(ws, 205, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await sleep(1600);
+    const resumed = await jev(ws, 206, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','path'])))()`);
+    check('不关闭播放器重播能从停止点续播',
+      typeof resumed['time-pos'] === 'number' && resumed['time-pos'] > 0.4,
+      `before=${beforeStop['time-pos']} after=${resumed['time-pos']}`);
+
+    // 3. 关闭播放器再打开，仍能续播。
+    await closeApp(app.child);
+    app = null;
+    app = await launch(env);
+    await ev(app.ws, 210, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await sleep(1600);
+    const afterRestart = await jev(app.ws, 211, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos'])))()`);
+    check('关闭重开后仍能续播', typeof afterRestart['time-pos'] === 'number' && afterRestart['time-pos'] > 0.4,
+      JSON.stringify(afterRestart));
+
+    // 4. 关闭「记住播放位置」后，停止不再写记录。
+    const settingsPath = path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json');
+    const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
+    try {
+      await ev(app.ws, 212, `window.mpcq.setSettings({playback:{rememberPos:false}}); true`);
+      await sleep(300);
+      clearRecords();
+      await ev(app.ws, 213, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+      await sleep(1200);
+      await ev(app.ws, 214, `window.mpcq.signalStop(); true`);
+      await sleep(600);
+      check('关闭记住播放位置后停止不写记录', !hasRecord(), `dir=${watchLaterDir()}`);
+    } finally {
+      if (backup) fs.writeFileSync(settingsPath, backup, 'utf8');
+    }
+
+    await closeApp(app.child);
+    app = null;
+  } catch (e) {
+    check('验收过程无异常', false, e && e.stack ? e.stack : String(e));
+  } finally {
+    if (app && app.child) await closeApp(app.child);
+  }
+  const failed = results.filter(r => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+  process.exit(failed.length ? 1 : 0);
+})();

@@ -29,7 +29,7 @@ class MpvController extends EventEmitter {
     this._closing = false;
   }
 
-  /** 启动 mpv。options: { mpvExe, mpvDir, wid, configDir, screenshotDir, extraArgs } */
+  /** 启动 mpv。options: { mpvExe, mpvDir, wid, configDir, watchLaterDir, screenshotDir, extraArgs } */
   start(options) {
     if (this.proc) return;
     this._closing = false;
@@ -39,6 +39,8 @@ class MpvController extends EventEmitter {
       `--wid=${options.wid}`,
       `--input-ipc-server=${this.ipcPath}`,
       `--config-dir=${options.configDir}`,
+      // 续播记录固定到播放器自己的配置目录，便于停止时精确清除。
+      `--watch-later-dir=${options.watchLaterDir || path.join(options.configDir, 'watch_later')}`,
       `--screenshot-directory=${options.screenshotDir}`,
       '--force-window=immediate',
       '--idle=yes',
@@ -196,6 +198,9 @@ class MpvController extends EventEmitter {
   setFullscreen(f) { return this.setProperty('fullscreen', !!f); }
   screenshot() { return this.command('screenshot', 'video'); }
 
+  /** 不退出，仅把当前文件播放位置写入 watch_later（用于「停止」时记忆播放点）。 */
+  savePosition() { return this.command('write-watch-later-config'); }
+
   playlist() { return this.getProperty('playlist'); }
   loadPlaylist(files, mode = 'replace') {
     if (mode === 'replace') {
@@ -218,14 +223,35 @@ class MpvController extends EventEmitter {
   /** 让 mpv 重新读取配置（修改 mpv.conf / input.conf 后调用）*/
   reloadConfig() { return this.command('load-input-conf').catch(() => {}); }
 
-  quit() {
+  /**
+   * 退出 mpv。savePosition 为真时用 quit-watch-later，让 mpv 在退出前
+   * 把当前播放位置写进 watch_later 目录；必须等进程自行退出后再回收，
+   * 否则立刻 kill 会导致记录来不及落盘。超时兜底避免卡住应用退出。
+   */
+  quit(savePosition = true) {
     if (this._closing) return Promise.resolve();
     this._closing = true;
-    if (this.connected) this.command('quit').catch(() => {});
-    if (this.socket) { try { this.socket.destroy(); } catch (e) {} }
-    if (this.proc && this.proc.exitCode === null) {
-      try { this.proc.kill(); } catch (e) {}
-    }
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.removeListener('exit', finish);
+        if (this.socket) { try { this.socket.destroy(); } catch (e) {} }
+        if (this.proc && this.proc.exitCode === null) {
+          try { this.proc.kill(); } catch (e) {}
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, 4000);
+      if (!this.connected || !this.proc || this.proc.exitCode !== null) {
+        finish();
+        return;
+      }
+      this.once('exit', finish);
+      this.command(savePosition ? 'quit-watch-later' : 'quit').catch(finish);
+    });
   }
 }
 
