@@ -91,22 +91,38 @@ function connect(n = 40) {
     checks.push(ok);
     console.log(`${ok ? '[PASS]' : '[FAIL]'} ${name}${detail ? ' -> ' + detail : ''}`);
   };
+  const findAss = () => {
+    const files = fs.readdirSync(os.tmpdir()).filter(f => /^mpcq-danmaku-\d+-\d+\.ass$/.test(f));
+    return files.length ? fs.readFileSync(path.join(os.tmpdir(), files[0]), 'utf8') : '';
+  };
   try {
     await connect();
     await sleep(400);
     await cmd('loadfile', 'av://lavfi:testsrc2', 'replace');
     await sleep(900);
+    const originalOverride = await cmd('get_property', 'secondary-sub-ass-override');
 
     await cmd('script-message-to', 'danmaku_xml', 'load', plainXml);
     await sleep(700);
     let tracks = await cmd('get_property', 'track-list') || [];
     let dm = tracks.find(t => t.type === 'sub' && String(t.title || '').includes('B站弹幕'));
     check('普通 XML 弹幕轨道已加载', !!dm, dm ? JSON.stringify(dm.title) : JSON.stringify(tracks.map(t => t.title)));
+    const overrideWhileOn = await cmd('get_property', 'secondary-sub-ass-override');
+    // mpv 把选项值 no 读回为布尔 false（而不是字符串 'no'）。
+    check('弹幕激活时关闭副字幕 ASS 覆盖以保留滚动',
+      overrideWhileOn === false || overrideWhileOn === 'no', String(overrideWhileOn));
+    const ass = findAss();
+    const moveTag = ass.match(/\\move\(1920,[^,]+,(-?\d+),/);
+    check('滚动弹幕使用从右向左的 move 标签', !!moveTag && Number(moveTag[1]) < 0,
+      moveTag ? moveTag[0] : 'no move tag');
 
     await cmd('script-message-to', 'danmaku_xml', 'off');
     await sleep(400);
     tracks = await cmd('get_property', 'track-list') || [];
     check('弹幕可关闭', !tracks.some(t => String(t.title || '').includes('B站弹幕')));
+    const overrideAfterOff = await cmd('get_property', 'secondary-sub-ass-override');
+    check('关闭弹幕后还原副字幕 ASS 覆盖', overrideAfterOff === originalOverride,
+      `${originalOverride} -> ${overrideAfterOff}`);
 
     await cmd('script-message-to', 'danmaku_xml', 'load', rawXml);
     await sleep(900);

@@ -22,11 +22,29 @@ class MpvController extends EventEmitter {
     this.nextId = 1;
     this.pending = new Map();
     this.observed = new Map(); // property -> Set<callback>
+    this.observationIds = new Map(); // property -> mpv observe_property id（必须唯一，否则互相覆盖）
+    this.nextObserveId = 1;
     this.ready = false;
     this.connected = false;
     this.mpvExe = '';
     this.ipcPath = '';
     this._closing = false;
+    // keep-open=yes 下播完文件不会自动清掉 watch_later，必须自己跟踪 EOF，
+    // 否则退出时 quit-watch-later 会把片尾位置写回，重开就播不了从头。
+    this.eofReached = false;
+    this._eofWatchCleared = false;
+    this.observe('eof-reached', value => {
+      this.eofReached = !!value;
+      if (this.eofReached) {
+        if (!this._eofWatchCleared) {
+          this._eofWatchCleared = true;
+          this.clearWatchLater();
+        }
+      } else {
+        // 用户从片尾往回 seek 后可再次正常记忆。
+        this._eofWatchCleared = false;
+      }
+    });
   }
 
   /** 启动 mpv。options: { mpvExe, mpvDir, wid, configDir, watchLaterDir, screenshotDir, extraArgs } */
@@ -125,6 +143,10 @@ class MpvController extends EventEmitter {
       this.emit('property:' + msg.name, msg.data);
       return;
     }
+    if (msg.event === 'start-file') {
+      this.eofReached = false;
+      this._eofWatchCleared = false;
+    }
     if (msg.event) {
       this.emit(msg.event, msg);
       if (msg.event === 'end-file') this.emit('file-ended', msg);
@@ -159,7 +181,9 @@ class MpvController extends EventEmitter {
   observe(name, cb) {
     if (!this.observed.has(name)) {
       this.observed.set(name, new Set());
-      if (this.connected) this.command('observe_property', 0, name).catch(() => {});
+      const id = this.nextObserveId++;
+      this.observationIds.set(name, id);
+      if (this.connected) this.command('observe_property', id, name).catch(() => {});
     }
     this.observed.get(name).add(cb);
     return () => this.unobserve(name, cb);
@@ -167,15 +191,19 @@ class MpvController extends EventEmitter {
 
   unobserve(name, cb) {
     const set = this.observed.get(name);
-    if (set) {
-      set.delete(cb);
-      if (set.size === 0) this.observed.delete(name);
+    if (!set) return;
+    set.delete(cb);
+    if (set.size === 0) {
+      const id = this.observationIds.get(name);
+      this.observed.delete(name);
+      this.observationIds.delete(name);
+      if (this.connected && id !== undefined) this.command('unobserve_property', id).catch(() => {});
     }
   }
 
   _setupObservations() {
-    for (const name of this.observed.keys()) {
-      this.command('observe_property', 0, name).catch(() => {});
+    for (const [name, id] of this.observationIds) {
+      this.command('observe_property', id, name).catch(() => {});
     }
   }
 
@@ -199,7 +227,14 @@ class MpvController extends EventEmitter {
   screenshot() { return this.command('screenshot', 'video'); }
 
   /** 不退出，仅把当前文件播放位置写入 watch_later（用于「停止」时记忆播放点）。 */
-  savePosition() { return this.command('write-watch-later-config'); }
+  savePosition() {
+    // 已经播放到结尾的文件不再记忆片尾位置，否则再次打开无法从头播放。
+    if (this.eofReached) return this.clearWatchLater();
+    return this.command('write-watch-later-config');
+  }
+
+  /** 删除当前文件的续播记录，让下次打开从头播放。 */
+  clearWatchLater() { return this.command('delete-watch-later-config').catch(() => {}); }
 
   playlist() { return this.getProperty('playlist'); }
   loadPlaylist(files, mode = 'replace') {
@@ -231,8 +266,9 @@ class MpvController extends EventEmitter {
 
   /**
    * 退出 mpv。savePosition 为真时用 quit-watch-later，让 mpv 在退出前
-   * 把当前播放位置写进 watch_later 目录；必须等进程自行退出后再回收，
-   * 否则立刻 kill 会导致记录来不及落盘。超时兜底避免卡住应用退出。
+   * 把当前播放位置写进 watch_later 目录；文件已播完则改为清除记录并普通退出。
+   * 必须等进程自行退出后再回收，否则立刻 kill 会导致记录来不及落盘。
+   * 超时兜底避免卡住应用退出。
    */
   quit(savePosition = true) {
     if (this._closing) return Promise.resolve();
@@ -256,7 +292,16 @@ class MpvController extends EventEmitter {
         return;
       }
       this.once('exit', finish);
-      this.command(savePosition ? 'quit-watch-later' : 'quit').catch(finish);
+      // 文件播完后再退出不能写片尾位置：mpv.conf 的 save-position-on-quit=yes
+      // 会让普通 quit 也写记录，所以这里先关掉该选项并删除已有记录。
+      if (savePosition && this.eofReached) {
+        this.command('set_property', 'save-position-on-quit', 'no').catch(() => {})
+          .then(() => this.clearWatchLater())
+          .then(() => this.command('quit'))
+          .catch(finish);
+      } else {
+        this.command(savePosition ? 'quit-watch-later' : 'quit').catch(finish);
+      }
     });
   }
 }

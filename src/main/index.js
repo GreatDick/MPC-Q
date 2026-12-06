@@ -315,6 +315,16 @@ function bindMpvEvents() {
       notifyUI('file-loaded', { path: currentFile });
       updateTitle();
     });
+    // 兜底：若 mpv 仍按片尾位置续播（例如退出时又写回了记录），直接从头播放。
+    setTimeout(() => {
+      if (!mpv || !mpv.ready) return;
+      Promise.all([mpv.getProperty('duration'), mpv.getProperty('time-pos')]).then(([dur, pos]) => {
+        if (typeof dur !== 'number' || dur <= 1 || typeof pos !== 'number') return;
+        if (pos < dur - 0.35) return;
+        mpv.clearWatchLater().catch(() => {});
+        mpv.seek(0).catch(() => {});
+      }).catch(() => {});
+    }, 700);
   });
   mpv.on('file-ended', data => notifyUI('file-ended', data));
   mpv.on('playlist', () => notifyUI('playlist-changed', null));
@@ -563,6 +573,7 @@ function registerIpc() {
     lastDoubleClickAction,
     lastWheelAction,
     stoppedByUser,
+    eofReached: mpv ? mpv.eofReached : null,
     videoRect
   }));
   ipcMain.handle('app:get-parent-hwnd', () => videoContainer ? videoContainer.parent.toString(10) : null);

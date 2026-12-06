@@ -4,6 +4,7 @@
  *  1) 播放中按「停止」会把播放点写入 watch_later，不关闭播放器重播能续播
  *  2) 关闭播放器再打开同一文件也能续播
  *  3) 关闭「记住播放位置」后不写续播记录
+ *  4) 视频正常播放到结尾后清除记录，再次打开（含关闭重开）从头播放
  */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -67,6 +68,11 @@ async function launch(env) {
 async function closeApp(child) {
   if (!child || child.exitCode !== null) return;
   await new Promise(r => { child.once('exit', r); setTimeout(r, 8000); child.kill(); });
+}
+async function closeGracefully(ws, child) {
+  try { await ev(ws, 900, 'window.close(); true'); } catch (e) { /* 窗口已关闭 */ }
+  if (!child || child.exitCode !== null) return;
+  await new Promise(r => { child.once('exit', r); setTimeout(() => { child.kill(); r(); }, 5000); });
 }
 function watchLaterDir() {
   return path.join(process.env.APPDATA || '', 'MPC-Q', 'mpv', 'watch_later');
@@ -176,6 +182,27 @@ function hasRecord() {
     } finally {
       if (backup) fs.writeFileSync(settingsPath, backup, 'utf8');
     }
+
+    // 6. 正常播到片尾：记录必须被清掉，重开（含退出再打开）从头播放。
+    await ev(app.ws, 215, `window.mpcq.setSettings({playback:{rememberPos:true}}); true`);
+    await sleep(300);
+    clearRecords();
+    await ev(app.ws, 216, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await sleep(7200); // 测试片约 6 秒，留出播完并进入 keep-open 的时间
+    const eofProps = await jev(app.ws, 217, `(async()=>JSON.stringify(await window.mpcq.getProps(['eof-reached','time-pos'])))()`);
+    check('视频已播到片尾', eofProps['eof-reached'] === true, JSON.stringify(eofProps));
+    check('播完片尾后不保留续播记录', !hasRecord(), `dir=${watchLaterDir()}`);
+    await closeGracefully(app.ws, app.child);
+    app = null;
+    await sleep(800); // mpv 退出时文件落盘有短暂延迟
+    check('正常退出后仍不写片尾记录', !hasRecord(), `dir=${watchLaterDir()}`);
+    app = await launch(env);
+    await ev(app.ws, 218, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await sleep(600); // 只等文件稳定加载，不要等播到 1 秒以上
+    const afterEofRestart = await jev(app.ws, 219, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos'])))()`);
+    check('播完的视频关闭重开后从头播放',
+      typeof afterEofRestart['time-pos'] === 'number' && afterEofRestart['time-pos'] < 1.2,
+      JSON.stringify(afterEofRestart));
 
     await closeApp(app.child);
     app = null;

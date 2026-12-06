@@ -37,6 +37,7 @@ local PLUGIN = 'danmaku_xml'
 local active = nil -- { sid = number, ass = path }
 local counter = 0
 local saved_secondary = nil -- 加载弹幕前的 secondary-sid，卸载时恢复
+local saved_sub_override = nil -- 加载弹幕前的副字幕 ASS 覆盖模式，卸载时恢复
 
 local function log(...)
   if opts.debug then msg.info('[danmaku_xml]', ...) end
@@ -264,6 +265,12 @@ local function unload()
     if active.ass then os.remove(active.ass) end
     active = nil
   end
+  -- mpv 副字幕默认 secondary-sub-ass-override=strip，会剥掉 ASS 的 \move，
+  -- 弹幕就会被钉在顶部不动。只在弹幕激活期间临时关闭该覆盖，退出时还原。
+  if saved_sub_override ~= nil then
+    pcall(mp.set_property, 'secondary-sub-ass-override', saved_sub_override)
+    saved_sub_override = nil
+  end
 end
 
 local function load(xml_path, manual)
@@ -286,6 +293,9 @@ local function load(xml_path, manual)
     return false
   end
   unload()
+  -- 副字幕默认 strip 掉 ASS 覆盖，\move 会失效；弹幕激活期间恢复原样。
+  -- 注意要在 sub-add / secondary-sid 之后再设，否则会被字幕轨切换重置。
+  saved_sub_override = mp.get_property('secondary-sub-ass-override') or 'strip'
   -- 关键：弹幕必须挂在 secondary-sid（副字幕轨），不能占用主字幕 sid。
   -- `auto` 只按 mpv 默认规则选中，这里随后显式把主字幕 sid 恢复回去，
   -- 再把弹幕轨设为 secondary-sid，实现「弹幕 + 外置字幕同时显示」。
@@ -298,6 +308,9 @@ local function load(xml_path, manual)
   if danmaku_sid then
     saved_secondary = mp.get_property('secondary-sid')
     mp.set_property('secondary-sid', danmaku_sid)
+    mp.set_property('secondary-sub-ass-override', 'no')
+  else
+    saved_sub_override = nil
   end
   active = { sid = danmaku_sid, ass = ass }
   mp.osd_message(string.format('B站弹幕已加载：%d 条（与主字幕并存）', n), 2)
