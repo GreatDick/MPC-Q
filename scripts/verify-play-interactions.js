@@ -3,12 +3,13 @@
  * 验收播放区交互：
  *  1) 音量滑块点击后没有橙色焦点框
  *  2) 播放区滚轮真实调整音量
- *  3) 未选择视频时双击打开选择视频（测试环境禁用原生对话框，只断言分支）
+ *  3) 空闲双击：有播放历史重播最近文件，无历史才打开选择框（测试环境禁用原生对话框）
  *  4) 用户停止后双击重新播放上一个视频
  *  5) 播放中双击仍切换暂停
  */
 const { spawn } = require('child_process');
 const path = require('path');
+const fs = require('fs');
 const koffi = require('koffi');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9295;
@@ -97,7 +98,7 @@ async function targetOf(predicate, timeout = 30000) {
       (focusState.style === 'none' || focusState.width === '0px') && (focusState.shadow === 'none' || !focusState.shadow),
       JSON.stringify(focusState));
 
-    // 2. 未选择视频时双击 -> 打开选择视频分支
+    // 2. 空闲双击 -> 有历史重播最近文件，无历史打开选择视频分支
     async function doubleClick(id) {
       for (let attempt = 0; attempt < 3; attempt++) {
         await ev(ws, id, `window.mpcq.focusMain(); true`);
@@ -111,10 +112,18 @@ async function targetOf(predicate, timeout = 30000) {
       return await jev(ws, id + 3, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
     }
     const emptyProps = await jev(ws, 120, `(async()=>JSON.stringify(await window.mpcq.getProps(['path'])))()`);
+    // 直接从配置读取历史，避免依赖渲染层接口在 CDP 上下文里的返回值。
+    let hasHistory = false;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json'), 'utf8'));
+      hasHistory = Array.isArray(cfg.playback && cfg.playback.recentFiles) && cfg.playback.recentFiles.length > 0;
+    } catch (e) { /* 首次运行时没有配置文件 */ }
+    const expectedAction = hasHistory ? 'replay' : 'open';
     const emptyDbl = await doubleClick(121);
-    check('未选择视频时双击触发打开文件选择',
-      !emptyProps.path && emptyDbl.lastDoubleClickAction === 'open',
-      `path=${JSON.stringify(emptyProps.path)} action=${emptyDbl.lastDoubleClickAction}`);
+    if (hasHistory) await sleep(1600);
+    check('空闲双击按播放历史重播最近文件或打开选择框',
+      !emptyProps.path && emptyDbl.lastDoubleClickAction === expectedAction,
+      `path=${JSON.stringify(emptyProps.path)} action=${emptyDbl.lastDoubleClickAction} hasHistory=${hasHistory} expected=${expectedAction}`);
 
     // 3. 滚轮调音量（真实 OS 滚轮事件）
     await ev(ws, 130, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}],false); true`);

@@ -8,11 +8,16 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const koffi = require('koffi');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9298;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
+const user32 = koffi.load('user32.dll');
+const HWND = koffi.pointer('HWND', koffi.opaque());
+const SetForegroundWindow = user32.func('bool __stdcall SetForegroundWindow(HWND hWnd)');
+function forceForeground(hwnd) { SetForegroundWindow(hwnd); }
 function check(name, ok, detail) {
   results.push({ name, ok });
   console.log(`${ok ? '[PASS]' : '[FAIL]'} ${name}${detail !== undefined ? ' -> ' + detail : ''}`);
@@ -131,7 +136,32 @@ function hasRecord() {
     check('关闭重开后仍能续播', typeof afterRestart['time-pos'] === 'number' && afterRestart['time-pos'] > 0.4,
       JSON.stringify(afterRestart));
 
-    // 4. 关闭「记住播放位置」后，停止不再写记录。
+    // 4. 关闭播放器再打开，保持空闲：首次双击应直接播放上次文件并从记录位置续播。
+    await closeApp(app.child);
+    app = null;
+    app = await launch(env);
+    const ws2 = app.ws;
+    const beforeFirst = await jev(ws2, 220, `(async()=>JSON.stringify(await window.mpcq.getProps(['path','time-pos'])))()`);
+    const layout2 = await jev(ws2, 221, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+    const mainHwnd = BigInt(layout2.parentHwnd || '0');
+    let firstDouble = null;
+    for (let attempt = 0; attempt < 3 && !firstDouble; attempt++) {
+      await ev(ws2, 222 + attempt * 3, `window.mpcq.focusMain(); true`);
+      forceForeground(mainHwnd);
+      await sleep(220);
+      await ev(ws2, 223 + attempt * 3, `window.mpcq.simulateDoubleClick(); true`);
+      await sleep(1100);
+      const st = await jev(ws2, 224 + attempt * 3, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+      if (st.native && st.native.stats && Number(st.native.stats.dblclick) > 0) firstDouble = st;
+    }
+    await sleep(900);
+    const afterFirst = await jev(ws2, 232, `(async()=>JSON.stringify(await window.mpcq.getProps(['path','time-pos'])))()`);
+    check('关闭重开后首次双击播放上次文件并从记录位置续播',
+      !beforeFirst.path && !!firstDouble && firstDouble.lastDoubleClickAction === 'replay' &&
+      !!afterFirst.path && typeof afterFirst['time-pos'] === 'number' && afterFirst['time-pos'] > 0.4,
+      `before=${JSON.stringify(beforeFirst)} action=${firstDouble && firstDouble.lastDoubleClickAction} after=${JSON.stringify(afterFirst)}`);
+
+    // 5. 关闭「记住播放位置」后，停止不再写记录。
     const settingsPath = path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json');
     const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
     try {

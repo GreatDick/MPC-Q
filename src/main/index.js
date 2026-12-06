@@ -376,7 +376,7 @@ async function pickMediaFiles() {
   return res.canceled ? [] : res.filePaths;
 }
 
-/** 播放区双击：按当前状态分流到暂停、打开文件、重播最近视频。 */
+/** 播放区双击：播放中暂停；空闲时重播最近文件，无历史才弹文件选择框。 */
 function handleVideoDoubleClick() {
   if (!mpv || !mpv.ready) return;
   mpv.getProperty('path').then(p => {
@@ -386,16 +386,15 @@ function handleVideoDoubleClick() {
       mpv.command('cycle', 'pause').catch(() => {});
       return;
     }
-    if (stoppedByUser) {
-      const recent = config.getRecentFiles().find(f => fs.existsSync(f) || URL_RE.test(f));
-      stoppedByUser = false;
-      if (recent) {
-        lastDoubleClickAction = 'replay';
-        openFiles([recent]);
-        return;
-      }
-    }
+    // 空闲包括「刚启动还没播任何文件」和「用户按过停止」。
+    // 两者都优先重播最近一次文件，mpv 会自动按 watch_later 续播上次的播放点。
+    const recent = config.getRecentFiles().find(f => fs.existsSync(f) || URL_RE.test(f));
     stoppedByUser = false;
+    if (recent) {
+      lastDoubleClickAction = 'replay';
+      openFiles([recent]);
+      return;
+    }
     lastDoubleClickAction = 'open';
     pickMediaFiles().then(files => { if (files.length) openFiles(files); }).catch(() => {});
   }).catch(() => {
