@@ -189,8 +189,18 @@ function hasRecord() {
     clearRecords();
     await ev(app.ws, 216, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(7200); // 测试片约 6 秒，留出播完并进入 keep-open 的时间
-    const eofProps = await jev(app.ws, 217, `(async()=>JSON.stringify(await window.mpcq.getProps(['eof-reached','time-pos'])))()`);
+    const eofProps = await jev(app.ws, 217, `(async()=>JSON.stringify(await window.mpcq.getProps(['eof-reached','time-pos','duration'])))()`);
     check('视频已播到片尾', eofProps['eof-reached'] === true, JSON.stringify(eofProps));
+    const eofUi = await jev(app.ws, 2171, `JSON.stringify({
+      seek: document.getElementById('seekbar').value,
+      glow: document.getElementById('progress-glow').style.width,
+      current: document.getElementById('time-current').textContent,
+      total: document.getElementById('time-total').textContent,
+      state: document.getElementById('status-state').textContent
+    })`);
+    check('播完时进度条显示在终点',
+      Number(eofUi.seek) === 1000 && eofUi.glow === '100%' && eofUi.current === eofUi.total,
+      JSON.stringify(eofUi));
     check('播完片尾后不保留续播记录', !hasRecord(), `dir=${watchLaterDir()}`);
     await closeGracefully(app.ws, app.child);
     app = null;
@@ -199,10 +209,40 @@ function hasRecord() {
     app = await launch(env);
     await ev(app.ws, 218, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(600); // 只等文件稳定加载，不要等播到 1 秒以上
-    const afterEofRestart = await jev(app.ws, 219, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos'])))()`);
+    const afterEofRestart = await jev(app.ws, 219,
+      `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','pause','eof-reached','duration'])))()`);
     check('播完的视频关闭重开后从头播放',
-      typeof afterEofRestart['time-pos'] === 'number' && afterEofRestart['time-pos'] < 1.2,
+      typeof afterEofRestart['time-pos'] === 'number' && afterEofRestart['time-pos'] < 1.2 &&
+      afterEofRestart['eof-reached'] === false,
       JSON.stringify(afterEofRestart));
+    await sleep(650);
+    const afterEofAdvance = await jev(app.ws, 2191,
+      `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','pause'])))()`);
+    check('播完重开后自动继续播放，无需再次点击播放',
+      afterEofRestart.pause === false && afterEofAdvance.pause === false &&
+      typeof afterEofAdvance['time-pos'] === 'number' &&
+      afterEofAdvance['time-pos'] > afterEofRestart['time-pos'] + 0.2,
+      `first=${JSON.stringify(afterEofRestart)} next=${JSON.stringify(afterEofAdvance)}`);
+    const restartUi = await jev(app.ws, 2192, `JSON.stringify({
+      seek: document.getElementById('seekbar').value,
+      glow: document.getElementById('progress-glow').style.width
+    })`);
+    check('播完重开后进度条回到起点', Number(restartUi.seek) < 400 && restartUi.glow !== '100%',
+      JSON.stringify(restartUi));
+
+    // 7. 同一次运行中再次播完，再打开同一文件也要立刻自动从头播放。
+    await sleep(5200);
+    const sameEof = await jev(app.ws, 2193,
+      `(async()=>JSON.stringify(await window.mpcq.getProps(['eof-reached'])))()`);
+    check('同会话内再次播到片尾', sameEof['eof-reached'] === true, JSON.stringify(sameEof));
+    await ev(app.ws, 2194, `window.mpcq.replayRecent(); true`);
+    await sleep(600);
+    const sameReplay = await jev(app.ws, 2195,
+      `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','pause','eof-reached'])))()`);
+    check('同会话内播完重播会自动从头播放',
+      typeof sameReplay['time-pos'] === 'number' && sameReplay['time-pos'] < 1.2 &&
+      sameReplay.pause === false && sameReplay['eof-reached'] === false,
+      JSON.stringify(sameReplay));
 
     await closeApp(app.child);
     app = null;

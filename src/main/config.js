@@ -86,8 +86,8 @@ keepaspect=yes
 # 播放行为
 keep-open=yes
 input-default-bindings=yes
-# 退出时保存播放位置，下次打开同一文件自动续播
-save-position-on-quit=yes
+# 续播记录由播放器显式写入（停止/退出），避免片尾竞态写回位置
+save-position-on-quit=no
 
 # 截图
 screenshot-format=png
@@ -172,7 +172,7 @@ function ensureSavePositionConfig(dir) {
     // 显式写了 yes/no 就尊重用户；只有缺这一行时才补。
     if (!/^\s*save-position-on-quit\s*=/m.test(text)) {
       fs.appendFileSync(conf,
-        '\n# 退出时记住播放位置，下次打开同一文件自动续播\nsave-position-on-quit=yes\n', 'utf8');
+        '\n# 续播记录由播放器显式写入（停止/退出），避免片尾竞态写回位置\nsave-position-on-quit=no\n', 'utf8');
     }
   } catch (e) { /* 只读配置目录时跳过 */ }
 }

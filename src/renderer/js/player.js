@@ -10,6 +10,9 @@ class PlayerController {
       'hwdec-current': 'no', 'core-idle': true
     };
     this.seeking = false;
+    // keep-open=yes 下 EOF 后 time-pos 可能停在倒数第二帧，进度条会差一点点。
+    // 该标记让进度在播放结束时明确钉在 100%，直到真正从头/其它位置开始播放。
+    this.ended = false;
     this.onStateChange = null;
     this.onPlaylistChange = null;
     this.onFileLoaded = null;
@@ -103,19 +106,30 @@ class PlayerController {
     if (type === 'property') {
       const { name, value } = data;
       this.state[name] = value;
+      if (name === 'eof-reached') {
+        this.ended = !!value;
+      } else if (name === 'time-pos' && this.ended && typeof value === 'number' &&
+                 typeof this.state.duration === 'number' && value < this.state.duration - 0.5) {
+        // seek 回开头或拖动进度条后，解除「已播完」显示状态。
+        this.ended = false;
+      }
       this.render();
       if (name === 'secondary-sid' || name === 'track-list') this.updateDanmakuState();
       if (name === 'playlist') this.onPlaylistChange && this.onPlaylistChange(value);
       if (name === 'playlist-pos') this.onPlaylistChange && this.onPlaylistChange(this.state.playlist);
     } else if (type === 'file-loaded') {
+      this.ended = false;
       this.onFileLoaded && this.onFileLoaded(data);
       this.el.centerHint.classList.add('dim');
       this.api.videoVisibility(true);
+      this.render();
       this.showToast('已载入: ' + (data.path ? data.path.split(/[\\/]/).pop() : '媒体'));
     } else if (type === 'file-ended') {
+      this.ended = true;
       this.onEnded && this.onEnded(data);
       this.el.centerHint.classList.remove('dim');
       this.api.videoVisibility(false);
+      this.render();
     } else if (type === 'fullscreen-changed') {
       this.state.fullscreen = data;
       document.body.classList.toggle('fullscreen', data);
@@ -135,9 +149,11 @@ class PlayerController {
   render() {
     const s = this.state;
     const dur = typeof s.duration === 'number' && s.duration > 0 ? s.duration : 0;
-    const pos = typeof s['time-pos'] === 'number' ? s['time-pos'] : 0;
+    const rawPos = typeof s['time-pos'] === 'number' ? s['time-pos'] : 0;
+    const atEnd = this.ended && dur > 0;
+    const pos = atEnd ? dur : rawPos;
     if (!this.seeking) {
-      const pct = dur ? Math.max(0, Math.min(1, pos / dur)) : 0;
+      const pct = dur ? (atEnd ? 1 : Math.max(0, Math.min(1, pos / dur))) : 0;
       this.el.seek.value = String(Math.round(pct * 1000));
       this.el.glow.style.width = `${pct * 100}%`;
     }
@@ -147,7 +163,7 @@ class PlayerController {
     const isPaused = !!s.pause;
     this.el.playIcon.classList.toggle('hidden', !isPaused);
     this.el.pauseIcon.classList.toggle('hidden', isPaused);
-    this.el.statusState.textContent = isPaused ? (dur ? '已暂停' : '就绪') : '播放中';
+    this.el.statusState.textContent = atEnd ? '已播完' : (isPaused ? (dur ? '已暂停' : '就绪') : '播放中');
     this.el.statusState.style.color = isPaused ? '' : 'var(--accent)';
 
     this.el.volume.value = String(Math.round(s.volume || 0));

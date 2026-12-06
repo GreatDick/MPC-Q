@@ -63,6 +63,9 @@ class MpvController extends EventEmitter {
       '--force-window=immediate',
       '--idle=yes',
       '--keep-open=yes',
+      // 续播记录必须由播放器显式写入：mpv 自带的 save-position-on-quit
+      // 在片尾/EOF 附近会竞态写回片尾位置，导致「从头播放」偶发失效。
+      '--save-position-on-quit=no',
       '--no-terminal',
       '--input-default-bindings=yes',
       // 拖放统一由 Electron 顶层窗口接收（HDROP 需在同一进程内解析）。
@@ -178,6 +181,26 @@ class MpvController extends EventEmitter {
   getProperty(name) { return this.command('get_property', name).catch(() => null); }
   setProperty(name, value) { return this.command('set_property', name, value); }
 
+  /** 重置本进程对 EOF 的跟踪（新文件加载前调用）。 */
+  resetEofState() {
+    this.eofReached = false;
+    this._eofWatchCleared = false;
+  }
+
+  /**
+   * 文件已播完却仍按续播位置打开时，清掉片尾记录并回到开头自动播放。
+   * seek 之后必须再次解除暂停：keep-open=yes 在 EOF 会把 pause 置为 true，
+   * 只 seek 不解除暂停会让用户误以为「从头播放失效，还要再点播放」。
+   */
+  rewindAfterEof() {
+    this.eofReached = false;
+    this._eofWatchCleared = true;
+    return this.clearWatchLater()
+      .then(() => this.seek(0))
+      .then(() => this.setProperty('pause', false))
+      .catch(() => {});
+  }
+
   observe(name, cb) {
     if (!this.observed.has(name)) {
       this.observed.set(name, new Set());
@@ -209,6 +232,7 @@ class MpvController extends EventEmitter {
 
   // ---- 常用操作 ----
   openFile(filePath, options = {}) {
+    this.resetEofState();
     const args = ['loadfile', filePath, options.mode || 'replace'];
     return this.command(...args);
   }
@@ -226,10 +250,16 @@ class MpvController extends EventEmitter {
   setFullscreen(f) { return this.setProperty('fullscreen', !!f); }
   screenshot() { return this.command('screenshot', 'video'); }
 
-  /** 不退出，仅把当前文件播放位置写入 watch_later（用于「停止」时记忆播放点）。 */
-  savePosition() {
+  /** 不退出，仅把当前文件播放位置写入 watch_later（用于「停止」「退出」时记忆播放点）。 */
+  async savePosition() {
     // 已经播放到结尾的文件不再记忆片尾位置，否则再次打开无法从头播放。
-    if (this.eofReached) return this.clearWatchLater();
+    // eof-reached 有可能在 keep-open 下抖动，再用 time-pos/duration 兜底。
+    const [dur, pos] = await Promise.all([
+      this.getProperty('duration'), this.getProperty('time-pos')
+    ]);
+    const atEnd = typeof dur === 'number' && dur > 0 &&
+      typeof pos === 'number' && pos >= dur - 0.35;
+    if (this.eofReached || atEnd) return this.clearWatchLater();
     return this.command('write-watch-later-config');
   }
 
@@ -239,6 +269,7 @@ class MpvController extends EventEmitter {
   playlist() { return this.getProperty('playlist'); }
   loadPlaylist(files, mode = 'replace') {
     if (mode === 'replace') {
+      this.resetEofState();
       if (!files.length) return this.command('playlist-clear').catch(() => {});
       // keep-open=yes 下 playlist-clear 清不掉当前项，再 append + play-index 0
       // 会播回旧视频。用 mpv 原生 loadfile ... replace 原子替换当前项，
@@ -265,8 +296,9 @@ class MpvController extends EventEmitter {
   reloadConfig() { return this.command('load-input-conf').catch(() => {}); }
 
   /**
-   * 退出 mpv。savePosition 为真时用 quit-watch-later，让 mpv 在退出前
-   * 把当前播放位置写进 watch_later 目录；文件已播完则改为清除记录并普通退出。
+   * 退出 mpv。savePosition 为真时先显式把当前播放位置写进 watch_later；
+   * 文件已播完则清除记录。启动时已关闭 mpv 自带的 save-position-on-quit，
+   * 避免 quit/quit-watch-later 在 EOF 竞态写回片尾位置。
    * 必须等进程自行退出后再回收，否则立刻 kill 会导致记录来不及落盘。
    * 超时兜底避免卡住应用退出。
    */
@@ -292,16 +324,15 @@ class MpvController extends EventEmitter {
         return;
       }
       this.once('exit', finish);
-      // 文件播完后再退出不能写片尾位置：mpv.conf 的 save-position-on-quit=yes
-      // 会让普通 quit 也写记录，所以这里先关掉该选项并删除已有记录。
-      if (savePosition && this.eofReached) {
-        this.command('set_property', 'save-position-on-quit', 'no').catch(() => {})
-          .then(() => this.clearWatchLater())
-          .then(() => this.command('quit'))
-          .catch(finish);
-      } else {
-        this.command(savePosition ? 'quit-watch-later' : 'quit').catch(finish);
-      }
+      // 不依赖 mpv 的 quit-watch-later：它会在 EOF 附近竞态写回片尾位置。
+      // 启动时已用 --save-position-on-quit=no 关掉自动保存，这里按需显式写入。
+      const shutdown = async () => {
+        if (savePosition) {
+          try { await this.savePosition(); } catch (e) { /* 无文件时忽略 */ }
+        }
+        await this.command('quit');
+      };
+      shutdown().catch(finish);
     });
   }
 }

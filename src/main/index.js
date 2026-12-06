@@ -272,7 +272,7 @@ function parseExtraArgs(text) {
 function bindMpvEvents() {
   const watched = [
     'time-pos', 'duration', 'pause', 'volume', 'mute', 'media-title', 'playlist',
-    'playlist-pos', 'fullscreen', 'speed', 'track-list', 'metadata', 'playback-time',
+    'eof-reached', 'playlist-pos', 'fullscreen', 'speed', 'track-list', 'metadata', 'playback-time',
     'video-params', 'audio-params', 'estimated-frame-number', 'vid', 'aid', 'sid',
     'sub-text', 'hwdec-current', 'core-idle', 'loop-file', 'loop-playlist',
     'video-aspect-override', 'video-rotate', 'hwdec', 'audio-delay', 'sub-delay',
@@ -314,17 +314,22 @@ function bindMpvEvents() {
       if (currentFile) config.addRecentFile(currentFile);
       notifyUI('file-loaded', { path: currentFile });
       updateTitle();
+      // 兜底：若 mpv 仍按片尾位置续播（例如退出时又写回了记录），
+      // 回到开头后必须解除暂停，否则表现为「回到开头但不会自动播放」。
+      const loadedPath = currentFile;
+      setTimeout(() => {
+        if (!mpv || !mpv.ready) return;
+        Promise.all([
+          mpv.getProperty('path'), mpv.getProperty('duration'),
+          mpv.getProperty('time-pos'), mpv.getProperty('eof-reached')
+        ]).then(([cur, dur, pos, eof]) => {
+          if (cur !== loadedPath) return;
+          if (typeof dur !== 'number' || dur <= 1 || typeof pos !== 'number') return;
+          if (!eof && pos < dur - 0.35) return;
+          mpv.rewindAfterEof();
+        }).catch(() => {});
+      }, 300);
     });
-    // 兜底：若 mpv 仍按片尾位置续播（例如退出时又写回了记录），直接从头播放。
-    setTimeout(() => {
-      if (!mpv || !mpv.ready) return;
-      Promise.all([mpv.getProperty('duration'), mpv.getProperty('time-pos')]).then(([dur, pos]) => {
-        if (typeof dur !== 'number' || dur <= 1 || typeof pos !== 'number') return;
-        if (pos < dur - 0.35) return;
-        mpv.clearWatchLater().catch(() => {});
-        mpv.seek(0).catch(() => {});
-      }).catch(() => {});
-    }, 700);
   });
   mpv.on('file-ended', data => notifyUI('file-ended', data));
   mpv.on('playlist', () => notifyUI('playlist-changed', null));
@@ -355,7 +360,9 @@ function applySettingsToMpv() {
   set('volume', s.playback.defaultVolume);
   set('speed', s.playback.speed);
   set('keep-open', s.playback.keepOpen ? 'yes' : 'no');
-  set('save-position-on-quit', s.playback.rememberPos ? 'yes' : 'no');
+  // 续播记录统一由播放器在「停止/退出」时显式写入；让 mpv 自动保存
+  // 会在片尾竞态写回位置，导致播完重开偶发续播而不是从头播放。
+  set('save-position-on-quit', 'no');
   set('hwdec', s.video.hwdec);
   set('vo', s.video.vo);
   set('keepaspect', s.video.keepaspect ? 'yes' : 'no');
@@ -422,7 +429,8 @@ function openFiles(files) {
     // mpv 在 idle 状态下 loadfile ... append 只会入列表，不会自动开始播放。
     // 必须显式 playlist-play-index 才会真正起播（实测 set pause=false 无效）。
     return mpv.command('playlist-play-index', 0);
-  }).then(() => mpv.setProperty('pause', false))
+  }).then(() => mpv.getProperty('eof-reached'))
+    .then(eof => eof ? mpv.rewindAfterEof() : mpv.setProperty('pause', false))
     .catch(err => dialog.showErrorBox('打开失败', err.message));
 }
 
