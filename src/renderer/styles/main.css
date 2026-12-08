@@ -227,11 +227,13 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border: 0; bord
   background: rgba(5,5,9,.68); backdrop-filter: blur(6px);
   display: grid; place-items: center;
 }
-.settings-dialog {
-  width: min(860px, calc(100% - 60px)); height: min(620px, calc(100% - 60px));
-  display: flex; border-radius: 16px; overflow: hidden;
-  background: var(--bg-2); border: 1px solid var(--border);
-  box-shadow: 0 30px 80px rgba(0,0,0,.65);
+/* 独立设置窗口：窗口本身已是无边框(frame:false)，面板直接铺满窗口，不再套一层带边框/阴影/圆角的卡片，避免多出一圈突兀的外边框。
+   主窗口内嵌的隐藏设置覆盖层仍沿用原来的卡片样式，故用 body.settings-host 限定作用域。 */
+body.settings-host .settings-dialog {
+  width: 100%; height: 100%;
+  display: flex; overflow: hidden;
+  background: var(--bg-2);
+  border: none; border-radius: 0; box-shadow: none;
 }
 .settings-sidebar {
   width: 190px; flex: 0 0 190px; background: #121218; border-right: 1px solid var(--border);
@@ -352,8 +354,8 @@ body.overlay-host { background: transparent; }
 body.overlay-host #app { display: block; width: 100%; height: 100%; background: transparent; }
 body.overlay-host .overlay { background: rgba(5,5,9,.68); }
 /* 独立设置窗口：普通窗口，不置顶、不抢其他程序焦点，原生下拉框可正常使用 */
-body.settings-host { background: var(--bg-1); overflow: hidden; }
-body.settings-host .settings-page { position: fixed; inset: 0; display: grid; place-items: center; }
+body.settings-host { background: var(--bg-2); overflow: hidden; }
+body.settings-host .settings-page { position: fixed; inset: 0; display: grid; place-items: stretch; }
 /* 无边框设置窗口：标题区域可拖动，关闭按钮仍可正常点击。 */
 body.settings-host .settings-head,
 body.settings-host .settings-brand { -webkit-app-region: drag; }
