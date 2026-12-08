@@ -4,7 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu } = require('el
 const path = require('path');
 const fs = require('fs');
 const { MpvController, SUPPORTED_MEDIA, URL_RE } = require('./mpv-controller');
-const { ConfigManager } = require('./config');
+const { ConfigManager, DATA_DIR } = require('./config');
 const { VideoContainer, cursorScreenPos } = require('./win32');
 
 const isDev = process.argv.includes('--dev');
@@ -29,7 +29,18 @@ const STATUS_BAR = 26;
 const LOUDNORM_FILTER = 'lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]';
 
 // ---------- 单实例 ----------
-const gotLock = app.requestSingleInstanceLock();
+// ConfigManager 在 app.whenReady() 才初始化，这里提前直接读 settings.json，
+// 让「单实例运行」开关真正生效（默认开启）。关掉后允许多个实例并存。
+function singleInstanceEnabled() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'settings.json'), 'utf8'));
+    return raw && raw.general ? raw.general.singleInstance !== false : true;
+  } catch (e) {
+    return true;
+  }
+}
+const wantSingleInstance = singleInstanceEnabled();
+const gotLock = wantSingleInstance ? app.requestSingleInstanceLock() : true;
 if (!gotLock) {
   app.quit();
 } else {

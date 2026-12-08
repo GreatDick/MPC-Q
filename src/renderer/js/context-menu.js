@@ -189,7 +189,10 @@ class ContextMenu {
     if (id.startsWith('seek:')) return mpv('seek', [Number(id.slice(5)), 'relative', 'exact']);
     if (id.startsWith('speed:')) return mpv('set_property', ['speed', Number(id.slice(6))]);
     if (id.startsWith('loop:')) {
-      const mode = id.slice(5);
+      // 菜单 id 用 file/playlist（与 mpv 属性语义一致），偏好设置与控制器用 one/all。
+      // 必须在此映射，否则右键选「单文件循环/列表循环」只是存了无效值，mpv 不会真的循环。
+      const uiMode = id.slice(5);
+      const mode = uiMode === 'file' ? 'one' : uiMode === 'playlist' ? 'all' : 'off';
       // 右键菜单与偏好设置共享同一份配置，否则菜单改了、设置页又改回去。
       return api.setSettings({ playback: { loopMode: mode } });
     }

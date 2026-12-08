@@ -156,15 +156,48 @@ const props = async (ws, names) => jev(ws,
       String(p.path || '').replace(/\\/g, '/').toLowerCase() === MEDIA.replace(/\\/g, '/').toLowerCase(),
       JSON.stringify(p));
 
-    // 6. 右键菜单循环模式与偏好设置同步
-    await ev(ws, `window.__mpcq.contextMenu.run('loop:one'); true`);
+    // 6. 右键菜单循环模式与偏好设置同步（用菜单里真实存在的 id，不用虚构的 loop:one）
+    await ev(ws, `window.__mpcq.contextMenu.run('loop:file'); true`);
     await sleep(500);
     let settings = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
-    check('右键菜单循环模式写回偏好设置', settings.playback && settings.playback.loopMode === 'one',
+    check('右键单文件循环写回偏好设置 one', settings.playback && settings.playback.loopMode === 'one',
       JSON.stringify(settings.playback && settings.playback.loopMode));
+    let lp = await props(ws, ['loop-file', 'loop-playlist']);
+    check('右键单文件循环真正作用到 mpv', lp['loop-file'] === 'inf' && !lp['loop-playlist'], JSON.stringify(lp));
+
+    await ev(ws, `window.__mpcq.contextMenu.run('loop:playlist'); true`);
+    await sleep(500);
+    settings = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+    check('右键列表循环写回偏好设置 all', settings.playback && settings.playback.loopMode === 'all',
+      JSON.stringify(settings.playback && settings.playback.loopMode));
+    lp = await props(ws, ['loop-file', 'loop-playlist']);
+    check('右键列表循环真正作用到 mpv', lp['loop-playlist'] === 'inf' && !lp['loop-file'], JSON.stringify(lp));
+
+    await ev(ws, `window.__mpcq.contextMenu.run('loop:off'); true`);
+    await sleep(500);
+    settings = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+    check('右键关闭循环写回偏好设置 off', settings.playback && settings.playback.loopMode === 'off',
+      JSON.stringify(settings.playback && settings.playback.loopMode));
+    lp = await props(ws, ['loop-file', 'loop-playlist']);
+    check('右键关闭循环真正作用到 mpv', !lp['loop-file'] && !lp['loop-playlist'], JSON.stringify(lp));
+
+    // 7. 键盘 P/N 快捷键（右键菜单标注了这两个键）
+    const beforeNav = await props(ws, ['path']);
+    await ev(ws, `window.dispatchEvent(new KeyboardEvent('keydown',{key:'n',bubbles:true})); true`);
+    await sleep(1300);
+    const afterNav = await props(ws, ['path']);
+    check('按 N 键切到同目录下一个视频',
+      String(afterNav.path || '').replace(/\\/g, '/').toLowerCase() === SIBLING.replace(/\\/g, '/').toLowerCase(),
+      `${beforeNav.path} -> ${afterNav.path}`);
+    await ev(ws, `window.dispatchEvent(new KeyboardEvent('keydown',{key:'p',bubbles:true})); true`);
+    await sleep(1300);
+    const afterPrev = await props(ws, ['path']);
+    check('按 P 键切回同目录上一个视频',
+      String(afterPrev.path || '').replace(/\\/g, '/').toLowerCase() === MEDIA.replace(/\\/g, '/').toLowerCase(),
+      JSON.stringify(afterPrev));
     await set(ws, { playback: { loopMode: 'off' } });
 
-    // 7. 启动时全屏
+    // 8. 启动时全屏
     await set(ws, { general: { autoFullscreen: true } });
     await closeApp(app.child);
     app = null;

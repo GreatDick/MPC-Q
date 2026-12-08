@@ -178,9 +178,11 @@
     if (e.key === 'F' || e.key === 'f') { e.preventDefault(); player.fullscreen(); return; }
     if (e.key === 'F11') { e.preventDefault(); player.fullscreen(); return; }
 
-    // Enter/Backspace 走同目录感知的上一项/下一项，而不是裸 playlist-next。
-    if (e.key === 'Enter') { e.preventDefault(); api.playlistStep(1); return; }
-    if (e.key === 'Backspace') { e.preventDefault(); api.playlistStep(-1); return; }
+    // Enter/N 下一项、Backspace/P 上一项，均走同目录感知的导航而不是裸 playlist-next。
+    // 右键菜单标注了 P/N，必须真正绑定，否则就是假快捷键；带修饰键时让位给系统组合键。
+    const plainKey = !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (e.key === 'Enter' || (plainKey && (e.key === 'n' || e.key === 'N'))) { e.preventDefault(); api.playlistStep(1); return; }
+    if (e.key === 'Backspace' || (plainKey && (e.key === 'p' || e.key === 'P'))) { e.preventDefault(); api.playlistStep(-1); return; }
 
     const key = mpvKey(e);
     // Tab 必须阻止浏览器默认焦点遍历，否则按下后会跳到下一个控件并打断信息面板。
