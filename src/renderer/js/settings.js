@@ -114,7 +114,7 @@ const SECTIONS = {
   },
   network: {
     title: '网络',
-    desc: 'HLS（.m3u8）、HTTP(S) 视频与直播流的请求和缓存设置。修改后重新打开网络地址生效。',
+    desc: 'HLS（.m3u8）、HTTP(S) 视频、RTSP/RTMP 等直播流的请求、缓存与传输设置。修改后重新打开网络地址生效。',
     groups: [
       {
         title: '请求',
@@ -130,6 +130,7 @@ const SECTIONS = {
           { key: 'network.cache', label: '网络缓存', type: 'select', options: [['auto', '自动'], ['yes', '开启'], ['no', '关闭']] },
           { key: 'network.cacheSecs', label: '缓存时长（秒）', type: 'range', min: 5, max: 300, step: 5 },
           { key: 'network.timeout', label: '连接超时（秒）', type: 'range', min: 5, max: 180, step: 5 },
+          { key: 'network.rtspTransport', label: 'RTSP 传输方式', type: 'select', options: [['lavf', '自动'], ['tcp', 'TCP（交错）'], ['udp', 'UDP'], ['http', 'HTTP 隧道'], ['udp_multicast', 'UDP 组播']], desc: '摄像头连不上或花屏时可切换 TCP/UDP；重新打开地址后生效' },
           { key: 'network.tlsVerify', label: '校验 TLS 证书', type: 'toggle', desc: '关闭后可使用自签名证书的流地址' }
         ]
       }

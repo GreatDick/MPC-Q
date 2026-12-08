@@ -17,7 +17,14 @@
     <input class="url-input" id="url-input" type="text" spellcheck="false" autocomplete="off"
       placeholder="https://example.com/live/index.m3u8">
     <div class="url-error hidden" id="url-error"></div>
-    <div class="url-help">支持 HLS（.m3u8）、HTTP(S) 视频、DASH、rtsp / rtmp 等 mpv 可识别的流；未写协议时按 https:// 处理。带鉴权的地址可在「设置 → 网络」里配置请求头。</div>
+    <div class="url-help">支持 HTTP(S)、HLS（.m3u8）、RTSP/RTSPS、RTMP/RTMPS/RTMPT 与 DASH 等 mpv 流。裸地址按端口推断：554→rtsp、1935→rtmp，其余按 http(s)。鉴权信息可直接写在地址里，或在「设置 → 网络」配置请求头。</div>
+    <div class="url-presets"><span class="url-presets-label">协议</span>
+      <button type="button" data-prefix="rtsp://">rtsp://</button>
+      <button type="button" data-prefix="rtsps://">rtsps://</button>
+      <button type="button" data-prefix="rtmp://">rtmp://</button>
+      <button type="button" data-prefix="rtmps://">rtmps://</button>
+      <button type="button" data-prefix="https://">https://</button>
+    </div>
     <div class="url-recent hidden" id="url-recent"></div>
   </div>
   <footer class="url-foot">

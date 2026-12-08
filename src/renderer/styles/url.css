@@ -56,6 +56,13 @@ button:focus, button:focus-visible, input:focus, input:focus-visible {
 .url-input::placeholder { color: var(--fg-faint); }
 .url-help { color: var(--fg-faint); font-size: 11px; line-height: 1.6; }
 .url-error { color: var(--danger); font-size: 12px; min-height: 16px; }
+.url-presets { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.url-presets-label { color: var(--fg-faint); font-size: 11px; }
+.url-presets button {
+  padding: 3px 8px; border-radius: 5px; background: var(--bg-3);
+  color: var(--fg-dim); font-size: 11px;
+}
+.url-presets button:hover { background: var(--accent); color: #fff; }
 .url-recent { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; max-height: 54px; overflow: hidden; }
 .url-recent button {
   max-width: 280px; padding: 4px 9px; border-radius: 20px;

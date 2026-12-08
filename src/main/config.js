@@ -73,7 +73,8 @@ const DEFAULT_SETTINGS = {
     cache: 'auto',        // no | auto | yes
     cacheSecs: 60,
     timeout: 60,
-    tlsVerify: true
+    tlsVerify: true,
+    rtspTransport: 'lavf'   // lavf(自动) | udp | tcp | http | udp_multicast
   },
   advanced: {
     mpvConfigDir: MPV_CONFIG_DIR,

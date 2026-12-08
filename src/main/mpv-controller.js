@@ -11,12 +11,33 @@ const crypto = require('crypto');
 const { EventEmitter } = require('events');
 
 const SUPPORTED_MEDIA = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts|m2ts|vob|rmvb|rm|mts|m2v|f4v|ogv|divx|asf|mp3|flac|wav|aac|ogg|m4a|wma|ape|opus|alac|aiff?|mid|midi|m3u8|m3u|pls|asx)$/i;
-const URL_RE = /^(https?|ftps?|mmsh?|rtsp|rtmps?|srt|udp|tcp|file|av|lavfi):\/\//i;
+// rtsps / rtmps / rtmpt / rtmpts 都是 mpv(librtmp + libavformat) 支持的变体。
+const URL_RE = /^(https?|ftps?|mmsh?|rtsps?|rtmps?|rtmpts?|srt|udp|tcp|file|av|lavfi):\/\//i;
+// 裸地址按端口推断协议：摄像头常见 554/8554/322，直播推流常见 1935/1936。
+const RTSP_PORTS = new Set([322, 554, 8553, 8554]);
+const RTMP_PORTS = new Set([1935, 1936]);
+const BARE_SOURCE_RE = /^(?:(.*)@)?(\[[0-9a-fA-F:]+\]|[\w-]+(?:\.[\w-]+)*)(?::(\d{1,5}))?(.*)$/;
+
+/** 给没写协议的地址补上合适 scheme；返回空串表示不是可播放的地址。 */
+function normalizeBareSource(value) {
+  const m = BARE_SOURCE_RE.exec(value);
+  if (!m) return '';
+  const auth = m[1] ? m[1] + '@' : '';
+  const host = m[2];
+  const port = m[3] ? Number(m[3]) : 0;
+  const rest = m[4] || '';
+  let scheme = 'https';
+  if (RTSP_PORTS.has(port)) scheme = port === 322 || port === 8553 ? 'rtsps' : 'rtsp';
+  else if (RTMP_PORTS.has(port)) scheme = 'rtmp';
+  else if (port) scheme = port === 443 || port === 8443 ? 'https' : 'http';
+  if (!port && !host.includes('.') && !host.startsWith('[')) return '';
+  return `${scheme}://${auth}${host}${port ? ':' + port : ''}${rest}`;
+}
 
 /**
  * 把用户输入的媒体地址归一化成 mpv 可直接 loadfile 的形式。
- * 支持 http(s) 的 MP4 / HLS(.m3u8) / DASH、rtsp/rtmp 等流，以及本地播放列表文件。
- * 没有协议的裸域名（如 example.com/live.m3u8）自动补 https://。
+ * 支持 http(s) 的 MP4 / HLS(.m3u8) / DASH、rtsp(s)/rtmp(s)/rtmpt(s) 等流，
+ * 以及本地播放列表文件。没写协议时按域名/端口推断（554→rtsp、1935→rtmp，其余按 http(s)）。
  */
 function normalizeMediaSource(raw) {
   let value = String(raw === undefined || raw === null ? '' : raw).trim();
@@ -25,9 +46,8 @@ function normalizeMediaSource(raw) {
   // Windows 绝对路径 / UNC 路径原样保留，避免被当成协议。
   if (/^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value)) return value;
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
-    const bare = /^(www\.|[\w-]+(\.[\w-]+)+)/i.test(value);
-    if (bare) value = 'https://' + value;
-    else return '';
+    value = normalizeBareSource(value);
+    if (!value) return '';
   }
   if (!URL_RE.test(value) && !SUPPORTED_MEDIA.test(path.extname(value.split(/[?#]/)[0]))) return '';
   return value;

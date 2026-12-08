@@ -94,8 +94,19 @@ const EN = {
   '取消': 'Cancel', '请输入有效的网络地址': 'Enter a valid network URL',
   '支持 HLS（.m3u8）、HTTP(S) 视频、DASH、rtsp / rtmp 等 mpv 可识别的流；未写协议时按 https:// 处理。带鉴权的地址可在「设置 → 网络」里配置请求头。':
     'Supports HLS (.m3u8), HTTP(S) video, DASH, rtsp / rtmp and other mpv streams. URLs without a scheme are treated as https://. Configure auth headers under Settings → Network.',
+  '支持 HTTP(S)、HLS（.m3u8）、RTSP/RTSPS、RTMP/RTMPS/RTMPT 与 DASH 等 mpv 流。裸地址按端口推断：554→rtsp、1935→rtmp，其余按 http(s)。鉴权信息可直接写在地址里，或在「设置 → 网络」配置请求头。':
+    'Supports HTTP(S), HLS (.m3u8), RTSP/RTSPS, RTMP/RTMPS/RTMPT and DASH streams. Bare addresses are inferred by port: 554 → rtsp, 1935 → rtmp, otherwise http(s). Credentials can be embedded in the URL or configured under Settings → Network.',
+  '协议': 'Protocol',
   'HLS（.m3u8）、HTTP(S) 视频与直播流的请求和缓存设置。修改后重新打开网络地址生效。':
     'Request and caching options for HLS (.m3u8), HTTP(S) video and live streams. Reopen the URL after changing.',
+  'HLS（.m3u8）、HTTP(S) 视频、RTSP/RTMP 等直播流的请求、缓存与传输设置。修改后重新打开网络地址生效。':
+    'Request, caching and transport options for HLS (.m3u8), HTTP(S) video, RTSP/RTMP and other live streams. Reopen the URL after changing.',
+  'RTSP 传输方式': 'RTSP transport',
+  'TCP（交错）': 'TCP (interleaved)',
+  'HTTP 隧道': 'HTTP tunnel',
+  'UDP 组播': 'UDP multicast',
+  '摄像头连不上或花屏时可切换 TCP/UDP；重新打开地址后生效':
+    'If a camera fails to connect or shows artifacts, try TCP/UDP. Reopen the URL after changing.',
   '留空使用 mpv 默认值': 'Leave empty to use the mpv default',
   '部分站点需要来源页地址': 'Some sites require a referring page',
   '自定义请求头': 'Custom headers', '每行一个 Name: value': 'One Name: value per line',

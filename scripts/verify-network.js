@@ -10,10 +10,13 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
+const net = require('net');
 const { spawn, execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9331;
 const MEDIA_PORT = 9332;
+const RTSP_PORT = 9333;
+const RTMP_PORT = 9334;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/ffmpeg-test.mp4';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const { normalizeMediaSource, isNetworkSource, SUPPORTED_MEDIA } = require(path.join(ROOT, 'src/main/mpv-controller'));
@@ -23,7 +26,7 @@ function check(name, ok, detail) { results.push(!!ok); console.log(`${ok ? '[PAS
 
 async function cdp(ws, id, method, params) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('CDP timeout ' + id)), 12000);
+    const timer = setTimeout(() => reject(new Error('CDP timeout ' + id)), 20000);
     const h = e => {
       let m; try { m = JSON.parse(e.data); } catch (_) { return; }
       if (m.id !== id) return;
@@ -84,6 +87,97 @@ async function startMediaServer() {
   return { server, tsPath };
 }
 
+/**
+ * 本地 RTSP 服务器：用生成的 TS 分片通过 RTP/AVP 33（MP2T）+ TCP interleaved 推送，
+ * 让 mpv 走真正的 rtsp:// 拉流路径，而不只是验证字符串是否被接受。
+ */
+async function startRtspServer(ts) {
+  const sdp = [
+    'v=0', 'o=- 0 0 IN IP4 127.0.0.1', 's=MPC-Q RTSP verification',
+    'c=IN IP4 0.0.0.0', 't=0 0', 'm=video 0 RTP/AVP 33',
+    'a=rtpmap:33 MP2T/90000', 'a=control:track1', ''
+  ].join('\r\n');
+  const base = `rtsp://127.0.0.1:${RTSP_PORT}/live/`;
+  const server = net.createServer(socket => {
+    let buf = Buffer.alloc(0);
+    let pumping = false;
+    let pos = 0, seq = 1, clock = 0, destroyed = false;
+    socket.setNoDelay(true);
+    const reply = (status, cseq, extra, body, session) => {
+      if (destroyed) return;
+      const lines = [`RTSP/1.0 ${status}`, `CSeq: ${cseq}`];
+      if (session) lines.push('Session: 12345678; timeout=60');
+      (extra || []).forEach(x => lines.push(x));
+      if (body) lines.push('Content-Type: application/sdp', `Content-Length: ${Buffer.byteLength(body)}`);
+      socket.write(lines.join('\r\n') + '\r\n\r\n' + (body || ''));
+    };
+    const pump = () => {
+      if (!pumping || destroyed) return;
+      if (pos + 1316 > ts.length) pos = 0;
+      const chunk = ts.subarray(pos, pos + 1316);
+      pos += 1316;
+      const rtp = Buffer.alloc(12 + chunk.length);
+      rtp[0] = 0x80; rtp[1] = 33;                       // RTP v2, payload type 33 = MP2T
+      rtp.writeUInt16BE(seq++ & 0xffff, 2);
+      rtp.writeUInt32BE(clock >>> 0, 4);
+      rtp.writeUInt32BE(0x1234abcd, 8);
+      chunk.copy(rtp, 12);
+      clock = (clock + 3000) >>> 0;                      // 90kHz 时钟
+      const frame = Buffer.alloc(4 + rtp.length);
+      frame[0] = 0x24; frame[1] = 0;                     // '$' + channel 0
+      frame.writeUInt16BE(rtp.length, 2);
+      rtp.copy(frame, 4);
+      if (!socket.write(frame)) socket.once('drain', () => setImmediate(pump));
+      else setImmediate(pump);
+    };
+    socket.on('data', data => {
+      buf = Buffer.concat([buf, data]);
+      while (true) {
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) break;
+        const head = buf.subarray(0, end).toString('utf8');
+        const lenMatch = /Content-Length:\s*(\d+)/i.exec(head);
+        const len = lenMatch ? Number(lenMatch[1]) : 0;
+        if (buf.length < end + 4 + len) break;
+        buf = buf.subarray(end + 4 + len);
+        const lines = head.split('\r\n');
+        const [method, uri] = lines[0].split(' ');
+        const cseq = (/CSeq:\s*(\d+)/i.exec(head) || [])[1] || '1';
+        if (method === 'OPTIONS') {
+          reply('200 OK', cseq, ['Public: OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN, GET_PARAMETER'], null, false);
+        } else if (method === 'DESCRIBE') {
+          reply('200 OK', cseq, [`Content-Base: ${base}`], sdp, false);
+        } else if (method === 'SETUP') {
+          const transport = (/Transport:\s*(.+)/i.exec(head) || [])[1] || 'RTP/AVP/TCP;unicast;interleaved=0-1';
+          reply('200 OK', cseq, [`Transport: ${transport};ssrc=1234ABCD`], null, true);
+        } else if (method === 'PLAY') {
+          reply('200 OK', cseq, ['Range: npt=0.000-', `RTP-Info: url=${base}track1;seq=1;rtptime=0`], null, true);
+          if (!pumping) { pumping = true; pump(); }
+        } else if (method === 'GET_PARAMETER') {
+          reply('200 OK', cseq, ['Content-Length: 0'], null, true);
+        } else if (method === 'TEARDOWN') {
+          pumping = false; reply('200 OK', cseq, [], null, true);
+          setTimeout(() => socket.end(), 30);
+        } else {
+          reply('200 OK', cseq, [], null, true);
+        }
+      }
+    });
+    socket.on('error', () => { pumping = false; });
+    socket.on('close', () => { pumping = false; destroyed = true; });
+  });
+  await new Promise(resolve => server.listen(RTSP_PORT, '127.0.0.1', resolve));
+  return { server, url: `rtsp://127.0.0.1:${RTSP_PORT}/live` };
+}
+
+/** 记录 mpv 是否真的向 rtmp:// 地址发起了 TCP 连接。 */
+async function startRtmpProbe() {
+  let connected = 0;
+  const server = net.createServer(socket => { connected++; socket.destroy(); });
+  await new Promise(resolve => server.listen(RTMP_PORT, '127.0.0.1', resolve));
+  return { server, url: `rtmp://127.0.0.1:${RTMP_PORT}/live/stream`, count: () => connected };
+}
+
 /** 轮询 mpv 属性，直到拿到有效 time-pos。 */
 async function waitPlayback(ws) {
   let out = {};
@@ -104,6 +198,18 @@ async function waitPlayback(ws) {
   check('rtmp / rtsp 流支持',
     normalizeMediaSource('rtmp://host/live/stream') === 'rtmp://host/live/stream' &&
     normalizeMediaSource('rtsp://192.168.1.2/cam') === 'rtsp://192.168.1.2/cam');
+  check('rtsps / rtmps / rtmpt / rtmpts 变体支持',
+    ['rtsps://cam/live', 'rtmps://host/live', 'rtmpt://host/live', 'rtmpts://host/live']
+      .every(u => normalizeMediaSource(u) === u) &&
+    isNetworkSource('rtmps://host/live') === true);
+  check('裸摄像头地址按端口推断 rtsp / rtmp',
+    normalizeMediaSource('192.168.1.64:554/live') === 'rtsp://192.168.1.64:554/live' &&
+    normalizeMediaSource('192.168.1.64:8554/cam') === 'rtsp://192.168.1.64:8554/cam' &&
+    normalizeMediaSource('192.168.1.64:322/live') === 'rtsps://192.168.1.64:322/live' &&
+    normalizeMediaSource('127.0.0.1:1935/live/stream') === 'rtmp://127.0.0.1:1935/live/stream' &&
+    normalizeMediaSource('127.0.0.1:9332/stream.mp4') === 'http://127.0.0.1:9332/stream.mp4');
+  check('流地址内嵌鉴权信息保留',
+    normalizeMediaSource('user:pass@192.168.1.64:554/cam') === 'rtsp://user:pass@192.168.1.64:554/cam');
   check('本地 .m3u8 播放列表支持',
     normalizeMediaSource('C:\\Videos\\list.m3u8') === 'C:\\Videos\\list.m3u8' &&
     SUPPORTED_MEDIA.test('.m3u8'));
@@ -120,14 +226,24 @@ async function waitPlayback(ws) {
 
   // ---------- 真实应用 ----------
   let mediaServer = null;
+  let rtspServer = null;
+  let rtmpProbe = null;
   let tsPath = '';
+  let rtspUrl = '';
+  let rtmpUrl = '';
   try {
     const started = await startMediaServer();
     mediaServer = started.server;
     tsPath = started.tsPath;
     check('本地 HTTP 流服务已就绪', true, `http://127.0.0.1:${MEDIA_PORT}/index.m3u8`);
+    const rtsp = await startRtspServer(fs.readFileSync(tsPath));
+    rtspServer = rtsp.server; rtspUrl = rtsp.url;
+    check('本地 RTSP 流服务已就绪', true, rtspUrl);
+    const probe = await startRtmpProbe();
+    rtmpProbe = probe; rtmpUrl = probe.url;
+    check('本地 RTMP 探测服务已就绪', true, rtmpUrl);
   } catch (e) {
-    check('本地 HTTP 流服务已就绪', false, e.stack || e.message);
+    check('本地流服务已就绪', false, e.stack || e.message);
   }
   const settingsPath = path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json');
   const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
@@ -178,8 +294,10 @@ async function waitPlayback(ws) {
       }
 
       // 追加模式
-      const appended = await jev(ws, `(async()=>{await window.mpcq.openUrl('rtmp://host/live/stream',true);return JSON.stringify((await window.mpcq.debugLayout()).lastNetworkAction)})()`);
-      check('网络地址可追加到播放列表', appended && appended.append === true && appended.url === 'rtmp://host/live/stream',
+      // 用本地 RTSP 地址验证追加，避免向不存在的主机发起 DNS/RTMP 连接拖慢后续断言。
+      const appendUrl = rtspUrl || 'rtsp://127.0.0.1:9333/live';
+      const appended = await jev(ws, `(async()=>{await window.mpcq.openUrl(${JSON.stringify(appendUrl)},true);return JSON.stringify((await window.mpcq.debugLayout()).lastNetworkAction)})()`);
+      check('网络地址可追加到播放列表', appended && appended.append === true && appended.url === appendUrl,
         JSON.stringify(appended));
 
       // 设置真实写入 mpv
@@ -205,6 +323,29 @@ async function waitPlayback(ws) {
       check('HLS .m3u8 地址真实起播',
         typeof hlsState['time-pos'] === 'number' && hlsState['time-pos'] > 0 &&
         /index\.m3u8/.test(hlsState.path || ''), JSON.stringify(hlsState));
+
+      // ---- RTSP 传输方式设置 ----
+      await ev(ws, `(async()=>{await window.mpcq.setSettings({network:{rtspTransport:'tcp',cache:'auto'}});return true})()`);
+      await sleep(400);
+      const rtspProp = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(['rtsp-transport'])))()`);
+      check('RTSP 传输方式映射到 mpv', rtspProp && rtspProp['rtsp-transport'] === 'tcp',
+        JSON.stringify(rtspProp));
+
+      // ---- RTSP 真实起播（本地服务器发送 RTP/TS）----
+      await ev(ws, `window.mpcq.openUrl(${JSON.stringify(rtspUrl)},false); true`);
+      const rtspState = await waitPlayback(ws);
+      check('RTSP 地址真实起播',
+        typeof rtspState['time-pos'] === 'number' && rtspState['time-pos'] > 0 &&
+        /127\.0\.0\.1/.test(rtspState.path || ''), JSON.stringify(rtspState));
+
+      // ---- RTMP 地址确实送达 mpv 并触发协议连接 ----
+      await ev(ws, `window.mpcq.openUrl(${JSON.stringify(rtmpUrl)},false); true`);
+      await sleep(800);
+      const rtmpDbg = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+      check('RTMP 地址交给 mpv', rtmpDbg && rtmpDbg.lastNetworkAction && rtmpDbg.lastNetworkAction.url === rtmpUrl,
+        JSON.stringify(rtmpDbg && rtmpDbg.lastNetworkAction));
+      check('RTMP 触发真实协议连接', rtmpProbe && rtmpProbe.count() > 0,
+        `connections=${rtmpProbe ? rtmpProbe.count() : 0}`);
     }
   } catch (e) {
     check('应用验收无异常', false, e.stack || e.message);
@@ -214,6 +355,8 @@ async function waitPlayback(ws) {
     if (backup === null) { try { fs.unlinkSync(settingsPath); } catch (e) {} }
     else fs.writeFileSync(settingsPath, backup, 'utf8');
     if (mediaServer) await new Promise(r => mediaServer.close(r));
+    if (rtspServer) await new Promise(r => rtspServer.close(r));
+    if (rtmpProbe) await new Promise(r => rtmpProbe.server.close(r));
     if (tsPath) { try { fs.unlinkSync(tsPath); } catch (e) {} }
   }
 

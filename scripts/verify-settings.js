@@ -182,6 +182,9 @@ const props = async (ws, names) => jev(ws,
     check('右键关闭循环真正作用到 mpv', !lp['loop-file'] && !lp['loop-playlist'], JSON.stringify(lp));
 
     // 7. 键盘 P/N 快捷键（右键菜单标注了这两个键）
+    // 前面的循环模式切换可能让短测试视频走到 EOF，先确保有一个稳定加载的文件再测按键。
+    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await sleep(1200);
     const beforeNav = await props(ws, ['path']);
     await ev(ws, `window.dispatchEvent(new KeyboardEvent('keydown',{key:'n',bubbles:true})); true`);
     await sleep(1300);

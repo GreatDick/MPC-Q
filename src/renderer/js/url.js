@@ -38,6 +38,18 @@
   }
   api.recentUrls().then(renderRecent).catch(() => {});
 
+  // 协议快捷按钮：替换已有 scheme 或直接补在空输入框前，减少手输出错。
+  document.querySelectorAll('.url-presets button[data-prefix]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const prefix = btn.dataset.prefix;
+      const current = input.value.trim();
+      input.value = current.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '') ? prefix + current.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '') : prefix;
+      clearError();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+  });
+
   async function submit() {
     const value = input.value.trim();
     if (!value) { showError(window.t('请输入有效的网络地址')); input.focus(); return; }

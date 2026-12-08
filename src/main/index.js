@@ -573,6 +573,8 @@ function applySettingsToMpv() {
   set('cache-secs', Number(n.cacheSecs) > 0 ? Number(n.cacheSecs) : 60);
   set('network-timeout', Number(n.timeout) > 0 ? Number(n.timeout) : 60);
   set('tls-verify', n.tlsVerify !== false);
+  // RTSP over TCP/UDP/HTTP：默认跟随 mpv 的 lavf 自动协商。
+  set('rtsp-transport', n.rtspTransport || 'lavf');
 }
 
 /** 打开文件选择框，返回用户选择的文件（双击空白处与菜单共用）。 */
@@ -736,7 +738,7 @@ function registerIpc() {
   ipcMain.handle('app:open-url', (_e, raw, append) => {
     const url = normalizeMediaSource(raw);
     if (!url || !URL_RE.test(url)) {
-      return { ok: false, error: '请输入有效的 http(s)、rtsp、rtmp 等网络地址，或 .m3u8 播放列表地址' };
+      return { ok: false, error: '请输入有效的 http(s)、rtsp(s)、rtmp(s)/rtmpt(s) 地址或 .m3u8 播放列表；也可直接输入 192.168.1.2:554/live（自动识别为 rtsp）' };
     }
     lastNetworkAction = { url, append: !!append, time: Date.now() };
     if (append) appendFiles([url]); else openFiles([url]);
