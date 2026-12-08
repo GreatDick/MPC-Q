@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>打开网络地址 - MPC-Q</title>
+  <link rel="stylesheet" href="styles/url.css">
+</head>
+<body>
+<div id="url-app">
+  <header class="url-head">
+    <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M10.6 13.4a1 1 0 0 1 0-1.4l2.8-2.8a3 3 0 0 1 4.2 4.2l-1.4 1.4a1 1 0 0 1-1.4-1.4l1.4-1.4a1 1 0 0 0-1.4-1.4l-2.8 2.8a1 1 0 0 1-1.4 0Zm4-2.8a1 1 0 0 1 0 1.4l-2.8 2.8a3 3 0 0 1-4.2-4.2l1.4-1.4a1 1 0 0 1 1.4 1.4l-1.4 1.4a1 1 0 0 0 1.4 1.4l2.8-2.8a1 1 0 0 1 1.4 0Z" fill="currentColor"/></svg>
+    <h1>打开网络地址</h1>
+    <button class="url-close" id="url-close" title="关闭" aria-label="关闭">×</button>
+  </header>
+  <div class="url-body">
+    <label class="url-label" for="url-input">视频地址</label>
+    <input class="url-input" id="url-input" type="text" spellcheck="false" autocomplete="off"
+      placeholder="https://example.com/live/index.m3u8">
+    <div class="url-error hidden" id="url-error"></div>
+    <div class="url-help">支持 HLS（.m3u8）、HTTP(S) 视频、DASH、rtsp / rtmp 等 mpv 可识别的流；未写协议时按 https:// 处理。带鉴权的地址可在「设置 → 网络」里配置请求头。</div>
+    <div class="url-recent hidden" id="url-recent"></div>
+  </div>
+  <footer class="url-foot">
+    <label class="url-append"><input type="checkbox" id="url-append"> 添加到播放列表</label>
+    <span class="url-spacer"></span>
+    <button class="url-btn" id="url-cancel">取消</button>
+    <button class="url-btn primary" id="url-play">立即播放</button>
+  </footer>
+</div>
+<script src="js/i18n.js"></script>
+<script src="js/url.js"></script>
+</body>
+</html>

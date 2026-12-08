@@ -85,6 +85,23 @@ const EN = {
   '自动探测': 'Auto detect', '字幕字号': 'Subtitle font size',
   '字幕颜色': 'Subtitle color', '描边颜色': 'Outline color',
   '播放器外观与交互方式。': 'Player appearance and interaction.',
+  // 网络播放
+  '网络': 'Network', '网络地址': 'Network URL', '打开网络地址': 'Open network URL',
+  '打开网络地址…': 'Open network URL…', '打开网络地址…\tCtrl+U': 'Open network URL…\tCtrl+U',
+  '添加网络地址到列表…\tCtrl+Shift+U': 'Add network URL to playlist…\tCtrl+Shift+U',
+  '添加网络地址': 'Add URL', '添加到播放列表': 'Add to playlist',
+  '添加并播放': 'Add & play', '立即播放': 'Play', '视频地址': 'Video URL',
+  '取消': 'Cancel', '请输入有效的网络地址': 'Enter a valid network URL',
+  '支持 HLS（.m3u8）、HTTP(S) 视频、DASH、rtsp / rtmp 等 mpv 可识别的流；未写协议时按 https:// 处理。带鉴权的地址可在「设置 → 网络」里配置请求头。':
+    'Supports HLS (.m3u8), HTTP(S) video, DASH, rtsp / rtmp and other mpv streams. URLs without a scheme are treated as https://. Configure auth headers under Settings → Network.',
+  'HLS（.m3u8）、HTTP(S) 视频与直播流的请求和缓存设置。修改后重新打开网络地址生效。':
+    'Request and caching options for HLS (.m3u8), HTTP(S) video and live streams. Reopen the URL after changing.',
+  '留空使用 mpv 默认值': 'Leave empty to use the mpv default',
+  '部分站点需要来源页地址': 'Some sites require a referring page',
+  '自定义请求头': 'Custom headers', '每行一个 Name: value': 'One Name: value per line',
+  '网络缓存': 'Network cache', '开启': 'On', '缓存时长（秒）': 'Cache duration (s)',
+  '连接超时（秒）': 'Connection timeout (s)', '校验 TLS 证书': 'Verify TLS certificate',
+  '关闭后可使用自签名证书的流地址': 'Disable to allow streams with self-signed certificates',
   '主题强调色': 'Accent color', '窗口模式显示 mpv 原生 OSC': 'Show native mpv OSC in windowed mode',
   '关闭时使用播放器自带控制栏；全屏时始终启用原生 OSC':
     'When off, the built-in control bar is used; native OSC is always enabled in fullscreen',

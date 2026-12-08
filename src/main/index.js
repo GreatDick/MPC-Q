@@ -4,7 +4,7 @@ const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu } = require('el
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
-const { MpvController, SUPPORTED_MEDIA, URL_RE } = require('./mpv-controller');
+const { MpvController, SUPPORTED_MEDIA, URL_RE, normalizeMediaSource } = require('./mpv-controller');
 const { ConfigManager, DATA_DIR } = require('./config');
 const { VideoContainer, cursorScreenPos } = require('./win32');
 const updater = require('./updater');
@@ -13,6 +13,7 @@ const isDev = process.argv.includes('--dev');
 let mainWindow = null;
 let overlayWindow = null;
 let settingsWindow = null;
+let urlWindow = null; // 「打开网络地址」对话框
 let videoContainer = null;
 let mpv = null;
 let config = null;
@@ -23,6 +24,7 @@ let stoppedByUser = false; // 用户按「停止」后置位：下次双击播�
 let lastDoubleClickAction = null; // 最近一次双击的分支，供端到端验收读取
 let lastWheelAction = null; // 最近一次播放区滚轮动作，供端到端验收读取
 let lastPlaylistStepAction = null; // 最近一次上一项/下一项的来源，供端到端验收读取
+let lastNetworkAction = null; // 最近一次网络地址播放，供端到端验收读取
 let loudnormApplied = false; // 响度归一化滤镜是否已挂到 mpv
 let updateInfo = null; // 最近一次检测到的更新信息
 let updateBusy = false; // 更新下载/解压是否进行中
@@ -49,7 +51,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    const files = argv.filter(a => isMedia(a) && !a.startsWith('--'));
+    const files = argv.map(normalizeMediaSource).filter(Boolean);
     if (files.length && mainWindow) {
       openFiles(files);
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -59,8 +61,7 @@ if (!gotLock) {
 }
 
 function isMedia(arg) {
-  return typeof arg === 'string' && !arg.startsWith('--') &&
-    (URL_RE.test(arg) || SUPPORTED_MEDIA.test(path.extname(arg)));
+  return typeof arg === 'string' && !arg.startsWith('--') && !!normalizeMediaSource(arg);
 }
 
 function platformMpv() {
@@ -204,6 +205,61 @@ function closeSettingsWindow() {
   return true;
 }
 
+/** 网络地址输入窗口：与设置窗口同为无边框深色普通窗口，不遮挡视频。 */
+function openUrlWindow(append = false) {
+  const query = append ? 'append=1' : '';
+  const page = path.join(__dirname, '..', 'renderer', 'url.html');
+  if (urlWindow && !urlWindow.isDestroyed()) {
+    if (!urlWindow.webContents.getURL().endsWith(append ? '?append=1' : 'url.html')) {
+      urlWindow.loadFile(page, { search: query });
+    }
+    urlWindow.focus();
+    return true;
+  }
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+  urlWindow = new BrowserWindow({
+    width: 660,
+    height: 340,
+    x: parent ? Math.max(0, Math.round(parent.x + (parent.width - 660) / 2)) : undefined,
+    y: parent ? Math.max(0, Math.round(parent.y + (parent.height - 340) / 2)) : undefined,
+    minWidth: 520,
+    minHeight: 300,
+    resizable: false,
+    modal: true,
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+    frame: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#121218',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  urlWindow.setMenuBarVisibility(false);
+  urlWindow.loadFile(page, { search: query });
+  urlWindow.once('ready-to-show', () => {
+    if (!urlWindow || urlWindow.isDestroyed()) return;
+    urlWindow.show();
+    urlWindow.focus();
+  });
+  urlWindow.on('closed', () => {
+    urlWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+  });
+  return true;
+}
+
+function closeUrlWindow() {
+  if (urlWindow && !urlWindow.isDestroyed()) urlWindow.close();
+  return true;
+}
+
+function recentUrls() {
+  return config ? config.getRecentFiles().filter(v => URL_RE.test(v)) : [];
+}
+
 function scaleFactor() {
   if (!mainWindow) return 1;
   try {
@@ -288,6 +344,13 @@ function initMpv() {
 function parseExtraArgs(text) {
   if (!text || typeof text !== 'string') return [];
   return text.split(/\s+/).filter(Boolean);
+}
+
+/** 自定义请求头：每行一个「Name: value」，忽略空行与注释。 */
+function parseHeaderFields(text) {
+  if (!text || typeof text !== 'string') return [];
+  return text.split(/\r?\n/).map(s => s.trim())
+    .filter(s => s && !/^#/.test(s) && /^[^:\s]+:\s*\S/.test(s));
 }
 
 function bindMpvEvents() {
@@ -501,6 +564,15 @@ function applySettingsToMpv() {
   const channels = { '2': 'stereo', '6': '5.1', '8': '7.1', auto: 'auto' };
   set('audio-channels', channels[String(s.audio.channels)] || s.audio.channels);
   applyVolumeNormalization(!!s.audio.volumeNormalize);
+  // 网络流 / HLS：这些属性直接对应 mpv 原生选项，重新打开地址后生效。
+  const n = s.network || {};
+  set('user-agent', n.userAgent || 'libmpv');
+  set('referrer', n.referer || '');
+  set('http-header-fields', parseHeaderFields(n.headers));
+  set('cache', n.cache || 'auto');
+  set('cache-secs', Number(n.cacheSecs) > 0 ? Number(n.cacheSecs) : 60);
+  set('network-timeout', Number(n.timeout) > 0 ? Number(n.timeout) : 60);
+  set('tls-verify', n.tlsVerify !== false);
 }
 
 /** 打开文件选择框，返回用户选择的文件（双击空白处与菜单共用）。 */
@@ -510,7 +582,7 @@ async function pickMediaFiles() {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: '打开媒体文件',
     filters: [
-      { name: '媒体文件', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', 'm2ts', 'rmvb', 'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a', 'wma', 'opus'] },
+      { name: '媒体文件', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', 'm2ts', 'rmvb', 'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a', 'wma', 'opus', 'm3u8', 'm3u', 'pls', 'asx'] },
       { name: '所有文件', extensions: ['*'] }
     ],
     properties: ['openFile', 'multiSelections']
@@ -546,8 +618,10 @@ function handleVideoDoubleClick() {
 }
 
 function openFiles(files) {
-  if (!mpv || !mpv.ready) { initialFiles = files; return; }
-  const list = files.filter(f => f && (URL_RE.test(f) || fs.existsSync(f)));
+  // 同一个归一化入口覆盖 URL、裸域名、本地 .m3u8 播放列表与命令行参数。
+  const normalized = (files || []).map(normalizeMediaSource).filter(Boolean);
+  if (!mpv || !mpv.ready) { initialFiles = normalized; return; }
+  const list = normalized.filter(f => URL_RE.test(f) || fs.existsSync(f));
   if (!list.length) return;
   mpv.loadPlaylist(list, 'replace').then(() => mpv.playlist()).then(pl => {
     notifyUI('playlist-changed', pl);
@@ -561,7 +635,9 @@ function openFiles(files) {
 
 function appendFiles(files) {
   if (!mpv || !mpv.ready) return;
-  mpv.loadPlaylist(files, 'append').then(() => mpv.playlist()).then(pl => notifyUI('playlist-changed', pl));
+  const list = (files || []).map(normalizeMediaSource).filter(Boolean);
+  if (!list.length) return;
+  mpv.loadPlaylist(list, 'append').then(() => mpv.playlist()).then(pl => notifyUI('playlist-changed', pl));
 }
 
 const SIBLING_VIDEO = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts|m2ts|vob|rmvb|rm|mts|m2v|f4v|ogv|divx|asf)$/i;
@@ -654,6 +730,18 @@ function registerIpc() {
     if (p && fs.existsSync(p)) shell.openPath(p);
   });
   ipcMain.handle('app:open-file-dialog', () => pickMediaFiles());
+  ipcMain.handle('app:open-url-window', (_e, append) => openUrlWindow(!!append));
+  ipcMain.handle('app:close-url-window', () => closeUrlWindow());
+  ipcMain.handle('app:recent-urls', () => recentUrls());
+  ipcMain.handle('app:open-url', (_e, raw, append) => {
+    const url = normalizeMediaSource(raw);
+    if (!url || !URL_RE.test(url)) {
+      return { ok: false, error: '请输入有效的 http(s)、rtsp、rtmp 等网络地址，或 .m3u8 播放列表地址' };
+    }
+    lastNetworkAction = { url, append: !!append, time: Date.now() };
+    if (append) appendFiles([url]); else openFiles([url]);
+    return { ok: true, url };
+  });
   ipcMain.handle('app:signal-stop', async () => {
     // 用户显式停止：先记住当前播放点，再清空播放列表。
     // write-watch-later-config 必须在卸载文件之前调用，否则位置丢失。
@@ -766,6 +854,8 @@ function registerIpc() {
     lastDoubleClickAction,
     lastWheelAction,
     lastPlaylistStepAction,
+    lastNetworkAction,
+    urlWindowOpen: !!(urlWindow && !urlWindow.isDestroyed()),
     mainFullscreen: mainWindow ? mainWindow.isFullScreen() : null,
     stoppedByUser,
     eofReached: mpv ? mpv.eofReached : null,
@@ -861,7 +951,8 @@ function buildMenu() {
       label: '文件',
       submenu: [
         { label: '打开文件…', accelerator: 'Ctrl+O', click: () => mainWindow.webContents.send('menu-action', 'open') },
-        { label: '打开目录…', accelerator: 'Ctrl+Shift+O', click: () => mainWindow.webContents.send('menu-action', 'open-folder') },
+        { label: '打开网络地址…', accelerator: 'Ctrl+U', click: () => mainWindow.webContents.send('menu-action', 'open-url') },
+        { label: '添加到播放列表…', accelerator: 'Ctrl+Shift+O', click: () => mainWindow.webContents.send('menu-action', 'open-folder') },
         { type: 'separator' },
         { label: '退出', accelerator: 'Ctrl+Q', click: () => app.quit() }
       ]
@@ -897,7 +988,7 @@ function buildMenu() {
 
 app.whenReady().then(() => {
   config = new ConfigManager();
-  initialFiles = process.argv.slice(1).filter(a => isMedia(a) && !a.startsWith('--'));
+  initialFiles = process.argv.slice(1).filter(a => !a.startsWith('--')).map(normalizeMediaSource).filter(Boolean);
   registerIpc();
   createWindow();
 

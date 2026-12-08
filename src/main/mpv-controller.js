@@ -10,8 +10,32 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
 
-const SUPPORTED_MEDIA = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts|m2ts|vob|rmvb|rm|mts|m2v|f4v|ogv|divx|asf|mp3|flac|wav|aac|ogg|m4a|wma|ape|opus|alac|aiff?|mid|midi)$/i;
-const URL_RE = /^(https?|ftps?|mms|rtsp|rtmp|srt|udp|tcp|file|av|lavfi):\/\//i;
+const SUPPORTED_MEDIA = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts|m2ts|vob|rmvb|rm|mts|m2v|f4v|ogv|divx|asf|mp3|flac|wav|aac|ogg|m4a|wma|ape|opus|alac|aiff?|mid|midi|m3u8|m3u|pls|asx)$/i;
+const URL_RE = /^(https?|ftps?|mmsh?|rtsp|rtmps?|srt|udp|tcp|file|av|lavfi):\/\//i;
+
+/**
+ * 把用户输入的媒体地址归一化成 mpv 可直接 loadfile 的形式。
+ * 支持 http(s) 的 MP4 / HLS(.m3u8) / DASH、rtsp/rtmp 等流，以及本地播放列表文件。
+ * 没有协议的裸域名（如 example.com/live.m3u8）自动补 https://。
+ */
+function normalizeMediaSource(raw) {
+  let value = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!value) return '';
+  if (/^<.*>$/.test(value)) value = value.slice(1, -1).trim();
+  // Windows 绝对路径 / UNC 路径原样保留，避免被当成协议。
+  if (/^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value)) return value;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    const bare = /^(www\.|[\w-]+(\.[\w-]+)+)/i.test(value);
+    if (bare) value = 'https://' + value;
+    else return '';
+  }
+  if (!URL_RE.test(value) && !SUPPORTED_MEDIA.test(path.extname(value.split(/[?#]/)[0]))) return '';
+  return value;
+}
+
+function isNetworkSource(value) {
+  return typeof value === 'string' && URL_RE.test(value) && !/^file:\/\//i.test(value);
+}
 
 class MpvController extends EventEmitter {
   constructor() {
@@ -337,4 +361,4 @@ class MpvController extends EventEmitter {
   }
 }
 
-module.exports = { MpvController, SUPPORTED_MEDIA, URL_RE };
+module.exports = { MpvController, SUPPORTED_MEDIA, URL_RE, normalizeMediaSource, isNetworkSource };

@@ -66,6 +66,15 @@ const DEFAULT_SETTINGS = {
     cursorAutoHide: true,
     showStatusBar: true
   },
+  network: {
+    userAgent: '',        // 留空使用 mpv 默认 libmpv
+    referer: '',
+    headers: '',          // 每行一个「Name: value」，用于鉴权或防盗链
+    cache: 'auto',        // no | auto | yes
+    cacheSecs: 60,
+    timeout: 60,
+    tlsVerify: true
+  },
   advanced: {
     mpvConfigDir: MPV_CONFIG_DIR,
     screenshotDir: DEFAULT_SCREENSHOT_DIR,

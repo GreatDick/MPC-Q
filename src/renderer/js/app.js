@@ -30,9 +30,10 @@
     document.getElementById('center-hint').classList.remove('dim');
   }
   const settingsProxy = { open: section => api.settingsOpen(section) };
+  const openUrlDialog = append => api.openUrlDialog(!!append);
   const contextMenu = new ContextMenu(api, player, {
     openDialog, showAbout, settings: settingsProxy, setStatusBar, togglePlaylist, clearPlaylist,
-    toast, player, stop: () => player.stop()
+    openUrlDialog, toast, player, stop: () => player.stop()
   });
 
   // ---------- 播放列表 ----------
@@ -95,6 +96,8 @@
   api.onMenuAction(action => {
     if (action === 'open') openDialog();
     if (action === 'open-folder') openDialog(true);
+    if (action === 'open-url') openUrlDialog(false);
+    if (action === 'open-url-append') openUrlDialog(true);
     if (action === 'toggle-pause') player.togglePause();
     if (action === 'next') api.playlistStep(1);
     if (action === 'prev') api.playlistStep(-1);
@@ -117,6 +120,7 @@
     }
     if (id === 'playlist-remove') { api.mpv('playlist-remove', [payload]); return; }
     if (id === 'playlist-add') { openDialog(true); return; }
+    if (id === 'playlist-add-url') { openUrlDialog(true); return; }
     if (id === 'playlist-clear') { clearPlaylist(); return; }
   });
 
@@ -167,6 +171,8 @@
 
     if (e.ctrlKey && !e.shiftKey && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); openDialog(); return; }
     if (e.ctrlKey && e.shiftKey && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); openDialog(true); return; }
+    if (e.ctrlKey && !e.shiftKey && (e.key === 'u' || e.key === 'U')) { e.preventDefault(); openUrlDialog(false); return; }
+    if (e.ctrlKey && e.shiftKey && (e.key === 'u' || e.key === 'U')) { e.preventDefault(); openUrlDialog(true); return; }
     if (e.ctrlKey && e.key === ',') { e.preventDefault(); api.settingsOpen(); return; }
     if (e.ctrlKey && e.key === 'q') { e.preventDefault(); api.windowAction('close'); return; }
     if (e.ctrlKey && (e.key === 'd' || e.key === 'D')) {

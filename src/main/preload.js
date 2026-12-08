@@ -19,6 +19,11 @@ contextBridge.exposeInMainWorld('mpcq', {
   openFileDialog: () => ipcRenderer.invoke('app:open-file-dialog'),
   chooseDirectory: (title) => ipcRenderer.invoke('app:choose-directory', title),
   openFiles: (files, append) => ipcRenderer.invoke('app:open-files', files, append),
+  openUrlDialog: (append) => ipcRenderer.invoke('app:open-url-window', append),
+  closeUrlDialog: () => ipcRenderer.invoke('app:close-url-window'),
+  openUrl: (url, append) => ipcRenderer.invoke('app:open-url', url, append),
+  recentUrls: () => ipcRenderer.invoke('app:recent-urls'),
+  onUrlInit: (cb) => ipcRenderer.on('url:init', (_e, payload) => cb(payload || {})),
 
   // mpv 控制
   mpv: (command, args) => ipcRenderer.invoke('app:mpv', command, args || []),

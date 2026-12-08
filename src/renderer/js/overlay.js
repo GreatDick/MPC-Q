@@ -81,6 +81,7 @@
 
   document.getElementById('btn-playlist-close').addEventListener('click', () => api.overlayHide());
   document.getElementById('btn-pl-add').addEventListener('click', () => act('playlist-add'));
+  document.getElementById('btn-pl-add-url').addEventListener('click', () => act('playlist-add-url'));
   document.getElementById('btn-pl-clear').addEventListener('click', () => act('playlist-clear'));
 
   // ---------- 其它浮层 ----------

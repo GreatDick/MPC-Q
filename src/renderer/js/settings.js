@@ -111,6 +111,29 @@ const SECTIONS = {
         ]
       }
     ]
+  },
+  network: {
+    title: '网络',
+    desc: 'HLS（.m3u8）、HTTP(S) 视频与直播流的请求和缓存设置。修改后重新打开网络地址生效。',
+    groups: [
+      {
+        title: '请求',
+        rows: [
+          { key: 'network.userAgent', label: 'User-Agent', type: 'text', desc: '留空使用 mpv 默认值' },
+          { key: 'network.referer', label: 'Referer', type: 'text', desc: '部分站点需要来源页地址' },
+          { key: 'network.headers', label: '自定义请求头', type: 'textarea', desc: '每行一个 Name: value' }
+        ]
+      },
+      {
+        title: '缓存与超时',
+        rows: [
+          { key: 'network.cache', label: '网络缓存', type: 'select', options: [['auto', '自动'], ['yes', '开启'], ['no', '关闭']] },
+          { key: 'network.cacheSecs', label: '缓存时长（秒）', type: 'range', min: 5, max: 300, step: 5 },
+          { key: 'network.timeout', label: '连接超时（秒）', type: 'range', min: 5, max: 180, step: 5 },
+          { key: 'network.tlsVerify', label: '校验 TLS 证书', type: 'toggle', desc: '关闭后可使用自签名证书的流地址' }
+        ]
+      }
+    ]
   }
 };
 
@@ -218,6 +241,9 @@ class SettingsPanel {
         break;
       case 'color':
         control = `<input type="text" data-key="${row.key}" value="${value || ''}" placeholder="#RRGGBB">`;
+        break;
+      case 'textarea':
+        control = `<textarea data-key="${row.key}" rows="4" spellcheck="false" placeholder="Referer: https://example.com/\nX-Token: abc">${escHtml(value || '')}</textarea>`;
         break;
       default:
         control = `<input type="text" data-key="${row.key}" value="${value !== undefined ? value : ''}">`;

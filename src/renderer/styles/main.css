@@ -288,6 +288,14 @@ body.settings-host .settings-dialog {
   padding: 7px 10px; color: var(--fg); min-width: 150px; outline: none;
 }
 .setting-control select:focus, .setting-control input:focus { border-color: var(--accent); }
+.setting-control textarea {
+  width: 260px; min-height: 66px; resize: vertical;
+  background: var(--bg-3); border: 1px solid var(--border); border-radius: 7px;
+  padding: 7px 10px; color: var(--fg); outline: none;
+  font-family: Consolas, "Courier New", monospace; font-size: 11px; line-height: 1.5;
+  user-select: text;
+}
+.setting-control textarea:focus { border-color: var(--accent); }
 .setting-control input[type=range] { width: 150px; }
 .range-value { min-width: 38px; text-align: right; color: var(--fg-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 
