@@ -73,8 +73,8 @@ node scripts/build.js
 
 输出：
 
-- `dist/MPC-Q-1.8.4-win-x64.zip`
-- `dist/MPC-Q-1.8.4-win-x86.zip`
+- `dist/MPC-Q-1.8.5-win-x64.zip`
+- `dist/MPC-Q-1.8.5-win-x86.zip`
 
 解压后直接运行 `MPC-Q.exe`，无需安装。两个包各自携带对应架构的 mpv 与依赖 DLL。
 
