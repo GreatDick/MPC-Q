@@ -1,11 +1,13 @@
 'use strict';
 /** MPC-Q 主进程。 */
 const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu } = require('electron');
+const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { MpvController, SUPPORTED_MEDIA, URL_RE } = require('./mpv-controller');
 const { ConfigManager, DATA_DIR } = require('./config');
 const { VideoContainer, cursorScreenPos } = require('./win32');
+const updater = require('./updater');
 
 const isDev = process.argv.includes('--dev');
 let mainWindow = null;
@@ -22,6 +24,8 @@ let lastDoubleClickAction = null; // 最近一次双击的分支，供端到端�
 let lastWheelAction = null; // 最近一次播放区滚轮动作，供端到端验收读取
 let lastPlaylistStepAction = null; // 最近一次上一项/下一项的来源，供端到端验收读取
 let loudnormApplied = false; // 响度归一化滤镜是否已挂到 mpv
+let updateInfo = null; // 最近一次检测到的更新信息
+let updateBusy = false; // 更新下载/解压是否进行中
 
 const TOP_BAR = 44;
 const BOTTOM_BAR = 78;
@@ -376,6 +380,89 @@ function applyVolumeNormalization(enabled) {
     mpv.command('af', 'add', LOUDNORM_FILTER).then(() => { loudnormApplied = true; }).catch(() => {});
   } else if (!enabled && loudnormApplied) {
     mpv.command('af', 'remove', LOUDNORM_FILTER).then(() => { loudnormApplied = false; }).catch(() => {});
+  }
+}
+
+// ---------- 自动更新 ----------
+function notifyUpdate(type, data) {
+  const send = w => { if (w && !w.isDestroyed()) w.webContents.send('update-event', type, data); };
+  send(mainWindow);
+  send(settingsWindow);
+}
+
+/** 检测更新（可被自动检查与手动按钮共用）。silent 为真时不弹失败提示。 */
+async function checkForUpdates(silent) {
+  if (updateBusy) return updateInfo;
+  try {
+    const info = await updater.checkUpdate(app.getVersion(), process.arch);
+    updateInfo = info;
+    notifyUpdate('checked', info);
+    if (info.available) notifyUpdate('available', info);
+    return info;
+  } catch (e) {
+    const err = { error: e && e.message ? e.message : String(e) };
+    notifyUpdate('error', err);
+    if (!silent) dialog.showMessageBox(mainWindow, {
+      type: 'warning', title: '检查更新失败', message: '无法连接到更新服务器，请稍后重试。', detail: err.error, buttons: ['确定']
+    }).catch(() => {});
+    return { available: false, error: err.error };
+  }
+}
+
+/** 供渲染层读取当前更新状态。 */
+function updateState() {
+  const last = updater.readStatus();
+  return {
+    current: app.getVersion(),
+    arch: process.arch,
+    busy: updateBusy,
+    info: updateInfo,
+    lastResult: last && last.phase ? last : null
+  };
+}
+
+/** 下载并解压更新包到暂存目录，返回是否就绪。 */
+async function prepareUpdate() {
+  if (updateBusy) return { ok: false, error: '更新正在进行中' };
+  const info = updateInfo || await checkForUpdates(true);
+  if (!info || !info.available || !info.asset) return { ok: false, error: '当前已是最新版本' };
+  updateBusy = true;
+  notifyUpdate('progress', { phase: 'prepare', percent: 0 });
+  try {
+    const dir = await updater.prepare(info.version, info.asset, process.arch, p => notifyUpdate('progress', p));
+    updateBusy = false;
+    updater.writeStatus({ phase: 'staged', version: info.version, staging: dir });
+    notifyUpdate('ready', { version: info.version });
+    return { ok: true, version: info.version };
+  } catch (e) {
+    updateBusy = false;
+    const err = e && e.message ? e.message : String(e);
+    notifyUpdate('error', { error: err });
+    return { ok: false, error: err };
+  }
+}
+
+/** 退出前拉起 helper：等主进程退出后替换文件并重启。仅在打包环境执行。 */
+function launchUpdateHelper() {
+  try {
+    const status = updater.readStatus();
+    const version = (status && status.version) || (updateInfo && updateInfo.version);
+    if (!version || !updater.isStagingReady(version, process.arch)) return false;
+    const dir = updater.stagingDir(version, process.arch);
+    const helper = app.isPackaged
+      ? path.join(process.resourcesPath, 'updater-helper.js')
+      : path.join(__dirname, 'updater-helper.js');
+    const appDir = path.dirname(app.getPath('exe'));
+    updater.writeStatus({ phase: 'installing', version });
+    const child = spawn(process.execPath, [helper, appDir, dir, updater.STATUS_FILE, String(process.pid), path.basename(app.getPath('exe'))], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+    return true;
+  } catch (e) {
+    return false;
   }
 }
 
@@ -758,6 +845,13 @@ function registerIpc() {
     electron: process.versions.electron,
     arch: process.arch
   }));
+
+  // ---- 自动更新 ----
+  ipcMain.handle('app:update-check', () => checkForUpdates(false));
+  ipcMain.handle('app:update-state', () => updateState());
+  ipcMain.handle('app:update-prepare', () => prepareUpdate());
+  ipcMain.handle('app:update-clear-status', () => { updater.clearStatus(); return true; });
+  ipcMain.handle('app:update-download-url', () => 'https://github.com/GreatDick/MPC-Q/releases/latest');
 }
 
 function buildMenu() {
@@ -805,6 +899,22 @@ app.whenReady().then(() => {
   initialFiles = process.argv.slice(1).filter(a => isMedia(a) && !a.startsWith('--'));
   registerIpc();
   createWindow();
+
+  // 更新完成后由 helper 重启：启动时提示结果并清理暂存目录。
+  const lastStatus = updater.readStatus();
+  if (lastStatus && (lastStatus.phase === 'success' || lastStatus.phase === 'failed')) {
+    setTimeout(() => {
+      notifyUpdate(lastStatus.phase, { version: lastStatus.version, error: lastStatus.error });
+      try { fs.rmSync(updater.stagingDir(lastStatus.version || '', process.arch), { recursive: true, force: true }); } catch (e) {}
+      updater.clearStatus();
+    }, 800);
+  }
+
+  // 自动检查更新：默认开启，延迟 6 秒避免阻塞启动；失败静默。
+  const autoCheck = config.get('general').autoCheckUpdate !== false;
+  if (autoCheck && app.isPackaged) {
+    setTimeout(() => { checkForUpdates(true).catch(() => {}); }, 6000);
+  }
 });
 
 app.on('window-all-closed', () => { app.quit(); });
@@ -817,12 +927,15 @@ app.on('before-quit', event => {
   const remember = config ? config.get('playback').rememberPos !== false : true;
   if (!mpv || !mpv.proc || mpv.proc.exitCode !== null || !mpv.connected) {
     if (videoContainer) videoContainer.destroy();
+    launchUpdateHelper();
     return;
   }
   event.preventDefault();
   quitting = true;
   mpv.quit(remember).finally(() => {
     if (videoContainer) videoContainer.destroy();
+    // 有已暂存的更新时，拉起独立 helper 等进程退出后替换文件并重启。
+    launchUpdateHelper();
     app.exit();
   });
 });

@@ -1,0 +1,273 @@
+'use strict';
+/**
+ * MPC-Q 更新模块：检测 / 下载 / 校验 / 解压 / 准备安装。
+ * 适配免安装 zip 分发：下载后解压到暂存目录，由独立 helper 在退出后替换文件。
+ * 所有网络请求都在主进程完成，渲染层只通过 IPC 拿到状态。
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const https = require('https');
+const zlib = require('zlib');
+
+const REPO = 'GreatDick/MPC-Q';
+const DEFAULT_API_BASE = 'https://api.github.com';
+const UPDATE_ROOT = path.join(os.tmpdir(), 'mpcq-update');
+const STATUS_FILE = path.join(UPDATE_ROOT, 'status.json');
+const MAX_REDIRECTS = 5;
+
+function parseVersion(v) {
+  const m = String(v == null ? '' : v).trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)/);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** a 比 b 新返回正数，相同 0，a 更旧返回负数；无法解析返回 0。 */
+function compareVersions(a, b) {
+  const x = parseVersion(a), y = parseVersion(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+
+function apiBase() {
+  return process.env.MPCQ_UPDATE_API_BASE || DEFAULT_API_BASE;
+}
+
+function request(url, opts = {}, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try { parsed = new URL(url); } catch (e) { return reject(new Error('无效的更新地址')); }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const req = mod.request(url, {
+      method: opts.method || 'GET',
+      headers: Object.assign({ 'User-Agent': 'MPC-Q-Updater', 'Accept': 'application/vnd.github+json' }, opts.headers || {})
+    }, res => {
+      const code = res.statusCode || 0;
+      if (code >= 300 && code < 400 && res.headers.location) {
+        res.resume();
+        if (redirects >= MAX_REDIRECTS) return reject(new Error('更新地址重定向次数过多'));
+        return resolve(request(res.headers.location, opts, redirects + 1));
+      }
+      if (code < 200 || code >= 300) {
+        res.resume();
+        return reject(new Error(`更新请求失败 HTTP ${code}`));
+      }
+      resolve(res);
+    });
+    req.setTimeout(opts.timeout || 20000, () => req.destroy(new Error('更新请求超时')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function readJson(res, limit = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    res.setEncoding('utf8');
+    res.on('data', d => {
+      text += d;
+      if (text.length > limit) { reject(new Error('更新信息过大')); res.destroy(); }
+    });
+    res.on('end', () => {
+      try { resolve(JSON.parse(text)); } catch (e) { reject(new Error('更新信息格式错误')); }
+    });
+    res.on('error', reject);
+  });
+}
+
+/** asset 名必须形如 MPC-Q-<版本>-win-x64.zip / win-x86.zip，防止被引导下载任意文件。 */
+function assetNameFor(arch, version) {
+  const suffix = arch === 'ia32' ? 'win-x86.zip' : 'win-x64.zip';
+  return `MPC-Q-${version}-${suffix}`;
+}
+
+async function checkUpdate(currentVersion, arch) {
+  const url = `${apiBase()}/repos/${REPO}/releases/latest`;
+  const data = await readJson(await request(url));
+  const rawVersion = String(data.tag_name || data.name || '').trim();
+  const parsed = parseVersion(rawVersion);
+  if (!parsed) throw new Error('更新版本格式错误');
+  // 统一用纯数字版本（去掉 v 前缀），UI 自己拼 v，helper 目录名也保持一致。
+  const version = parsed.join('.');
+  const suffix = arch === 'ia32' ? '-win-x86.zip' : '-win-x64.zip';
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const asset = assets.find(a => {
+    const n = String(a.name || '');
+    return n.endsWith(suffix) && /^MPC-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/.test(n) && a.browser_download_url;
+  });
+  const newer = compareVersions(version, currentVersion) > 0;
+  return {
+    version,
+    newer,
+    available: newer && !!asset,
+    hasAsset: !!asset,
+    notes: typeof data.body === 'string' ? data.body.slice(0, 4000) : '',
+    publishedAt: data.published_at || '',
+    htmlUrl: data.html_url || '',
+    asset: asset ? { name: asset.name, url: asset.browser_download_url, size: Number(asset.size) || 0 } : null
+  };
+}
+
+function downloadFile(url, dest, expectedSize, onProgress) {
+  return new Promise((resolve, reject) => {
+    const tmp = dest + '.part';
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const out = fs.createWriteStream(tmp);
+    let received = 0;
+    let settled = false;
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      try { fs.unlinkSync(tmp); } catch (e) {}
+      reject(err);
+    };
+    const pump = (target, redirects = 0) => {
+      const mod = target.startsWith('https:') ? https : http;
+      const req = mod.get(target, { headers: { 'User-Agent': 'MPC-Q-Updater' } }, res => {
+        const code = res.statusCode || 0;
+        if (code >= 300 && code < 400 && res.headers.location) {
+          res.resume();
+          if (redirects >= MAX_REDIRECTS) return fail(new Error('下载地址重定向次数过多'));
+          return pump(res.headers.location, redirects + 1);
+        }
+        if (code < 200 || code >= 300) { res.resume(); return fail(new Error(`下载失败 HTTP ${code}`)); }
+        const total = Number(res.headers['content-length']) || expectedSize || 0;
+        res.on('data', chunk => {
+          received += chunk.length;
+          if (onProgress) onProgress({ received, total, percent: total ? Math.min(100, Math.round(received / total * 100)) : 0 });
+        });
+        res.on('error', fail);
+        res.pipe(out);
+      });
+      req.setTimeout(30000, () => req.destroy(new Error('下载超时')));
+      req.on('error', fail);
+    };
+    out.on('error', fail);
+    out.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      if (expectedSize && received !== expectedSize) {
+        try { fs.unlinkSync(tmp); } catch (e) {}
+        return reject(new Error(`下载大小不符：期望 ${expectedSize}，实际 ${received}`));
+      }
+      try { fs.renameSync(tmp, dest); } catch (e) { return reject(e); }
+      resolve(dest);
+    });
+    pump(url);
+  });
+}
+
+function findEocd(buf) {
+  for (let i = buf.length - 22; i >= 0 && i >= buf.length - 65557; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) return i;
+  }
+  return -1;
+}
+
+/** 读取 ZIP 中央目录，返回条目列表；同时用于完整性校验。 */
+function listZip(zipPath) {
+  const fd = fs.openSync(zipPath, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    if (stat.size < 22) throw new Error('更新包过小');
+    // 中央目录可能较大，这里读取整包（release zip 约 150MB，Node 可承受）。
+    const buf = Buffer.alloc(stat.size);
+    fs.readSync(fd, buf, 0, stat.size, 0);
+    const eocd = findEocd(buf);
+    if (eocd < 0) throw new Error('更新包不是有效的 ZIP');
+    const count = buf.readUInt16LE(eocd + 10);
+    let off = buf.readUInt32LE(eocd + 16);
+    const entries = [];
+    for (let i = 0; i < count; i++) {
+      if (off + 46 > buf.length || buf.readUInt32LE(off) !== 0x02014b50) throw new Error('更新包目录损坏');
+      const method = buf.readUInt16LE(off + 10);
+      const compSize = buf.readUInt32LE(off + 20);
+      const uncompSize = buf.readUInt32LE(off + 24);
+      const nameLen = buf.readUInt16LE(off + 28);
+      const extraLen = buf.readUInt16LE(off + 30);
+      const commentLen = buf.readUInt16LE(off + 32);
+      const localOff = buf.readUInt32LE(off + 42);
+      const nameBuf = buf.slice(off + 46, off + 46 + nameLen);
+      const flags = buf.readUInt16LE(off + 8);
+      const name = (flags & 0x800) ? nameBuf.toString('utf8') : nameBuf.toString('latin1');
+      entries.push({ name, method, compSize, uncompSize, localOff });
+      off += 46 + nameLen + extraLen + commentLen;
+    }
+    return { buf, entries };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** 纯 Node 解压 ZIP（支持 store / deflate），带 zip-slip 防护。 */
+function extractZip(zipPath, destDir, onProgress) {
+  const { buf, entries } = listZip(zipPath);
+  const root = path.resolve(destDir);
+  fs.mkdirSync(root, { recursive: true });
+  let done = 0;
+  for (const e of entries) {
+    const rel = e.name.replace(/\\/g, '/');
+    if (rel.endsWith('/')) { done++; continue; }
+    const target = path.resolve(root, rel);
+    if (target !== root && !target.startsWith(root + path.sep)) throw new Error('更新包包含非法路径');
+    if (e.localOff + 30 > buf.length || buf.readUInt32LE(e.localOff) !== 0x04034b50) throw new Error('更新包内容损坏');
+    const nameLen = buf.readUInt16LE(e.localOff + 26);
+    const extraLen = buf.readUInt16LE(e.localOff + 28);
+    const start = e.localOff + 30 + nameLen + extraLen;
+    const raw = buf.slice(start, start + e.compSize);
+    let data;
+    if (e.method === 0) data = raw;
+    else if (e.method === 8) data = zlib.inflateRawSync(raw);
+    else throw new Error(`不支持的压缩方式 ${e.method}`);
+    if (data.length !== e.uncompSize) throw new Error('更新包解压大小不符');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, data);
+    done++;
+    if (onProgress) onProgress({ done, total: entries.length, percent: Math.round(done / entries.length * 100) });
+  }
+  return entries.map(e => e.name);
+}
+
+function stagingDir(version, arch) {
+  return path.join(UPDATE_ROOT, `staging-${version}-${arch}`);
+}
+
+function isStagingReady(version, arch) {
+  const dir = stagingDir(version, arch);
+  return fs.existsSync(path.join(dir, 'MPC-Q.exe'));
+}
+
+/** 下载 + 校验 + 解压到暂存目录；成功后返回暂存目录。 */
+async function prepare(version, asset, arch, onProgress) {
+  if (!asset || !asset.url) throw new Error('没有可用的更新包');
+  fs.mkdirSync(UPDATE_ROOT, { recursive: true });
+  const dir = stagingDir(version, arch);
+  if (isStagingReady(version, arch)) return dir;
+  const zipPath = path.join(UPDATE_ROOT, path.basename(asset.name || 'update.zip'));
+  if (!fs.existsSync(zipPath) || (asset.size && fs.statSync(zipPath).size !== asset.size)) {
+    await downloadFile(asset.url, zipPath, asset.size, p => onProgress && onProgress({ phase: 'download', ...p }));
+  }
+  const entries = listZip(zipPath);
+  if (!entries.entries.some(e => /(^|\/)MPC-Q\.exe$/i.test(e.name))) throw new Error('更新包缺少主程序');
+  fs.rmSync(dir, { recursive: true, force: true });
+  extractZip(zipPath, dir, p => onProgress && onProgress({ phase: 'extract', ...p }));
+  if (!isStagingReady(version, arch)) throw new Error('更新包解压后缺少主程序');
+  return dir;
+}
+
+function writeStatus(status) {
+  fs.mkdirSync(UPDATE_ROOT, { recursive: true });
+  fs.writeFileSync(STATUS_FILE, JSON.stringify(Object.assign({ time: Date.now() }, status), null, 2), 'utf8');
+}
+function readStatus() {
+  try { return JSON.parse(fs.readFileSync(STATUS_FILE, 'utf8')); } catch (e) { return null; }
+}
+function clearStatus() { try { fs.unlinkSync(STATUS_FILE); } catch (e) {} }
+
+module.exports = {
+  parseVersion, compareVersions, apiBase, assetNameFor, checkUpdate, downloadFile,
+  listZip, extractZip, stagingDir, isStagingReady, prepare, writeStatus, readStatus, clearStatus,
+  UPDATE_ROOT, STATUS_FILE
+};

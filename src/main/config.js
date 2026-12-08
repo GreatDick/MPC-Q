@@ -27,7 +27,8 @@ const DEFAULT_SETTINGS = {
     language: 'zh-CN',
     rememberWindow: true,
     autoFullscreen: false,
-    singleInstance: true
+    singleInstance: true,
+    autoCheckUpdate: true
   },
   playback: {
     autoplayNext: true,

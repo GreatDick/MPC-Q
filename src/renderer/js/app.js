@@ -261,6 +261,41 @@
     }
   });
 
+  // ---------- 更新提示条 ----------
+  (function bindUpdateBanner() {
+    const banner = document.getElementById('update-banner');
+    const textEl = document.getElementById('update-banner-text');
+    const btn = document.getElementById('update-banner-btn');
+    const close = document.getElementById('update-banner-close');
+    if (!banner || !textEl || !btn) return;
+    let latest = null;
+    btn.addEventListener('click', () => api.settingsOpen('about'));
+    close.addEventListener('click', () => banner.classList.add('hidden'));
+    api.onUpdateEvent((type, data) => {
+      if (type === 'available' && data && data.available) {
+        latest = data;
+        textEl.textContent = (window.t ? window.t('发现新版本') : '发现新版本') + ' v' + data.version;
+        banner.classList.remove('hidden');
+      } else if (type === 'success') {
+        textEl.textContent = window.t ? window.t('已更新到') + ' v' + (data && data.version || '') : '更新完成';
+        btn.classList.add('hidden');
+        banner.classList.remove('hidden');
+      } else if (type === 'failed' && data && data.error) {
+        textEl.textContent = window.t ? window.t('更新失败') : '更新失败';
+        btn.classList.add('hidden');
+        banner.classList.remove('hidden');
+      }
+    });
+    // 恢复上次检测结果（自动检查可能已完成）
+    api.updateState().then(state => {
+      if (state && state.info && state.info.available) {
+        latest = state.info;
+        textEl.textContent = (window.t ? window.t('发现新版本') : '发现新版本') + ' v' + state.info.version;
+        banner.classList.remove('hidden');
+      }
+    }).catch(() => {});
+  })();
+
   // ---------- 初始化 ----------
   api.getSettings().then(s => {
     document.documentElement.style.setProperty('--accent', s.interface.accent || '#7c6cff');

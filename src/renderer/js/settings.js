@@ -11,7 +11,8 @@ const SECTIONS = {
           { key: 'general.language', label: '界面语言', type: 'select', options: [['zh-CN', '简体中文'], ['en-US', 'English']] },
           { key: 'general.rememberWindow', label: '记住窗口位置与大小', type: 'toggle', desc: '下次启动时恢复上次的窗口布局' },
           { key: 'general.autoFullscreen', label: '启动时全屏', type: 'toggle' },
-          { key: 'general.singleInstance', label: '单实例运行', type: 'toggle', desc: '从文件管理器打开文件时复用已有窗口（重启后生效）' }
+          { key: 'general.singleInstance', label: '单实例运行', type: 'toggle', desc: '从文件管理器打开文件时复用已有窗口（重启后生效）' },
+          { key: 'general.autoCheckUpdate', label: '自动检查更新', type: 'toggle', desc: '启动时自动检查是否有新版本' }
         ]
       }
     ]
@@ -333,22 +334,115 @@ class SettingsPanel {
   }
 
   async renderAbout() {
-    document.getElementById('settings-title').textContent = '关于';
+    document.getElementById('settings-title').textContent = window.t('关于');
     const v = await this.api.version();
     let mpvVersion = '未知';
     try { mpvVersion = await this.api.mpv('get_property', ['mpv-version']) || '未知'; } catch (e) {}
+    let state = { info: null, lastResult: null };
+    try { state = await this.api.updateState(); } catch (e) {}
     this.body.innerHTML = `
-      <div class="about-dialog" style="box-shadow:none;border:none;background:transparent;margin:auto">
+      <div class="about-dialog" style="box-shadow:none;border:none;background:transparent;margin:auto;width:100%">
         <h2>MPC-Q</h2>
         <p class="about-sub">基于 mpv 的现代播放器</p>
         <div class="about-info">
-          <span>应用版本</span><strong>v${v.app}</strong>
-          <span>mpv 版本</span><strong>${typeof mpvVersion === 'string' ? mpvVersion : 'mpv 0.42.0'}</strong>
+          <span>${window.t('应用版本')}</span><strong>v${v.app}</strong>
+          <span>${window.t('mpv 版本')}</span><strong>${typeof mpvVersion === 'string' ? mpvVersion : 'mpv 0.42.0'}</strong>
           <span>Electron</span><strong>${v.electron}</strong>
-          <span>架构</span><strong>${v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
+          <span>${window.t('架构')}</span><strong>${v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
+        </div>
+        <div class="update-card" id="update-card">
+          <div class="update-head">
+            <span>${window.t('自动更新')}</span>
+            <strong id="update-version">${window.t('当前版本')} v${v.app}</strong>
+          </div>
+          <div class="update-status" id="update-status">${window.t('尚未检查更新')}</div>
+          <div class="update-progress hidden" id="update-progress"><div class="update-progress-bar" id="update-progress-bar"></div></div>
+          <div class="update-actions">
+            <button class="mini-btn" id="btn-update-check">${window.t('检查更新')}</button>
+            <button class="mini-btn hidden" id="btn-update-install">${window.t('下载并安装')}</button>
+            <a class="mini-btn" id="btn-update-release" href="https://github.com/GreatDick/MPC-Q/releases" target="_blank" rel="noopener noreferrer">${window.t('查看发布页')}</a>
+          </div>
+          <p class="update-note">${window.t('更新包从 GitHub Releases 下载，校验通过后会在退出时自动替换并重启。配置文件与播放记录不受影响。')}</p>
         </div>
         <p>保留 mpv 原生脚本、着色器、input.conf 与全部播放能力。<br>界面与 mpv 内核通过 JSON IPC 通信，插件无需任何适配。</p>
       </div>`;
+
+    const body = this.body;
+    const statusEl = body.querySelector('#update-status');
+    const versionEl = body.querySelector('#update-version');
+    const progressEl = body.querySelector('#update-progress');
+    const progressBar = body.querySelector('#update-progress-bar');
+    const installBtn = body.querySelector('#btn-update-install');
+    const setStatus = text => { if (statusEl) statusEl.textContent = text; };
+    const showProgress = pct => { progressEl.classList.remove('hidden'); progressBar.style.width = (pct || 0) + '%'; };
+    const hideProgress = () => progressEl.classList.add('hidden');
+
+    const renderInfo = info => {
+      if (!info) return;
+      if (info.error) { setStatus(window.t('检查失败') + ': ' + info.error); return; }
+      if (info.available) {
+        versionEl.textContent = window.t('发现新版本') + ' v' + info.version;
+        setStatus(window.t('新版本已就绪，点击下载并安装'));
+        installBtn.classList.remove('hidden');
+      } else if (info.newer && !info.hasAsset) {
+        setStatus(window.t('新版本尚无当前架构的安装包，请稍后再试'));
+      } else {
+        setStatus(window.t('当前已是最新版本'));
+        installBtn.classList.add('hidden');
+      }
+    };
+
+    // 恢复上次检测结果（例如启动时自动检查已发现新版本）
+    if (state.info) renderInfo(state.info);
+    if (state.lastResult && state.lastResult.phase === 'failed') {
+      setStatus(window.t('上次更新失败') + ': ' + (state.lastResult.error || ''));
+    }
+    body.querySelector('#btn-update-check').addEventListener('click', async () => {
+      setStatus(window.t('正在检查更新…'));
+      try {
+        const info = await this.api.updateCheck();
+        renderInfo(info);
+      } catch (e) { setStatus(window.t('检查失败') + ': ' + (e.message || e)); }
+    });
+    installBtn.addEventListener('click', async () => {
+      installBtn.disabled = true;
+      setStatus(window.t('正在准备更新…'));
+      showProgress(0);
+      try {
+        const res = await this.api.updatePrepare();
+        hideProgress();
+        installBtn.disabled = false;
+        if (!res.ok) { setStatus(res.error || window.t('更新失败')); return; }
+        setStatus(window.t('更新包已就绪，将退出播放器并在后台完成替换，随后自动重启。'));
+        // 关闭设置窗口 → 关闭主窗口 → 触发 helper 替换
+        try { this.api.settingsClose(); } catch (e) {}
+        try { this.api.windowAction('close'); } catch (e) {}
+      } catch (e) {
+        hideProgress(); installBtn.disabled = false;
+        setStatus(window.t('更新失败') + ': ' + (e.message || e));
+      }
+    });
+    if (!this._updateListenerBound) {
+      this._updateListenerBound = true;
+      this.api.onUpdateEvent((type, data) => {
+        const status = document.getElementById('update-status');
+        const bar = document.getElementById('update-progress-bar');
+        const prog = document.getElementById('update-progress');
+        const btn = document.getElementById('btn-update-install');
+        if (!status) return;
+        if (type === 'progress') {
+          if (data && typeof data.percent === 'number') {
+            prog.classList.remove('hidden'); bar.style.width = data.percent + '%';
+            status.textContent = (data.phase === 'extract' ? window.t('正在解压更新…') : window.t('正在下载更新…')) + ' ' + data.percent + '%';
+          }
+        } else if (type === 'ready') {
+          prog.classList.add('hidden'); btn.classList.remove('hidden');
+          status.textContent = window.t('更新包已就绪，退出播放器后将自动完成安装。');
+        } else if (type === 'error') {
+          prog.classList.add('hidden'); status.textContent = window.t('更新失败') + ': ' + (data && data.error ? data.error : '');
+        }
+      });
+    }
   }
 
   applyAccent() {

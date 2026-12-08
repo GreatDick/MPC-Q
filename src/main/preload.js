@@ -31,6 +31,13 @@ contextBridge.exposeInMainWorld('mpcq', {
   videoVisibility: (visible) => ipcRenderer.invoke('app:video-visibility', visible),
   focusMain: () => ipcRenderer.invoke('app:focus-main'),
   version: () => ipcRenderer.invoke('app:version'),
+  // 自动更新
+  updateCheck: () => ipcRenderer.invoke('app:update-check'),
+  updateState: () => ipcRenderer.invoke('app:update-state'),
+  updatePrepare: () => ipcRenderer.invoke('app:update-prepare'),
+  updateClearStatus: () => ipcRenderer.invoke('app:update-clear-status'),
+  updateDownloadUrl: () => ipcRenderer.invoke('app:update-download-url'),
+  onUpdateEvent: (cb) => ipcRenderer.on('update-event', (_e, type, data) => cb(type, data)),
   getRecentFiles: () => ipcRenderer.invoke('app:get-recent-files'),
   replayRecent: (index) => ipcRenderer.invoke('app:replay-recent', index),
 

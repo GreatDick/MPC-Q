@@ -106,6 +106,23 @@ const EN = {
   '可重新载入 input.conf。': 'can reload input.conf.',
   '关于 MPC-Q': 'About MPC-Q', '基于 mpv 的现代播放器': 'A modern mpv-based player',
   '应用版本': 'Application version', 'mpv 版本': 'mpv version',
+  // 自动更新
+  '自动检查更新': 'Check for updates automatically', '启动时自动检查是否有新版本': 'Check for a new version on startup',
+  '自动更新': 'Auto update', '当前版本': 'Current version', '尚未检查更新': 'No update check yet',
+  '检查更新': 'Check for updates', '下载并安装': 'Download & install', '查看发布页': 'View releases',
+  '正在检查更新…': 'Checking for updates…', '检查失败': 'Check failed',
+  '新版本已就绪，点击下载并安装': 'A new version is ready. Click Download & install',
+  '新版本尚无当前架构的安装包，请稍后再试': 'No package for your architecture yet, please try later',
+  '当前已是最新版本': 'You are up to date', '发现新版本': 'New version available',
+  '正在准备更新…': 'Preparing update…', '更新失败': 'Update failed',
+  '更新包已就绪，将退出播放器并在后台完成替换，随后自动重启。':
+    'Update is ready. The player will exit, finish replacing files in the background, then restart.',
+  '更新包已就绪，退出播放器后将自动完成安装。': 'Update is ready. It will install when the player exits.',
+  '正在下载更新…': 'Downloading update…', '正在解压更新…': 'Extracting update…',
+  '已更新到': 'Updated to', '上次更新失败': 'Last update failed',
+  '更新包从 GitHub Releases 下载，校验通过后会在退出时自动替换并重启。配置文件与播放记录不受影响。':
+    'Updates are downloaded from GitHub Releases and installed on exit after verification. Settings and playback history are preserved.',
+  '查看': 'View',
   '保留 mpv 原生脚本、着色器、input.conf 与全部播放能力。':
     'Native mpv scripts, shaders, input.conf and all playback capabilities are preserved.',
   '界面与 mpv 内核通过 JSON IPC 通信，插件无需任何适配。':
