@@ -65,6 +65,8 @@ function startMock() {
 }
 
 (async () => {
+  // 备份配置目录的更新历史，验收结束恢复，避免污染用户配置
+  const historyBackup = fs.existsSync(updater.HISTORY_FILE) ? fs.readFileSync(updater.HISTORY_FILE, 'utf8') : null;
   makeZip();
   const server = await startMock();
   process.env.MPCQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}`;
@@ -72,6 +74,19 @@ function startMock() {
   check('版本比较正确', updater.compareVersions('v9.9.9', '1.7.3') > 0 && updater.compareVersions('1.7.3', '9.9.9') < 0,
     `${updater.compareVersions('9.9.9','1.7.3')} / ${updater.compareVersions('1.7.3','9.9.9')}`);
   check('架构包命名正确', updater.assetNameFor('x64', '9.9.9') === 'MPC-Q-9.9.9-win-x64.zip' && updater.assetNameFor('ia32', '9.9.9') === 'MPC-Q-9.9.9-win-x86.zip', '');
+
+  // 持久化更新历史：路径必须在配置目录（APPDATA），不是临时目录
+  const appdata = process.env.APPDATA || '';
+  check('历史文件位于配置目录', updater.HISTORY_FILE.startsWith(path.join(appdata, 'MPC-Q')) &&
+    !updater.HISTORY_FILE.startsWith(os.tmpdir()), updater.HISTORY_FILE);
+  try {
+    updater.appendHistory({ from: '1.7.1', to: '1.7.2', result: 'success', files: 88 });
+    updater.appendHistory({ from: '1.7.2', to: '', result: 'failed', error: '测试回滚' });
+    const records = updater.readHistory();
+    check('历史记录可读写且最新在前',
+      Array.isArray(records) && records.length >= 2 && records[0].result === 'failed' && records[1].result === 'success' &&
+      records[1].to === '1.7.2' && records[1].from === '1.7.1', JSON.stringify(records.slice(0, 2)));
+  } catch (e) { check('历史记录读写无异常', false, e.stack || e.message); }
 
   // checkUpdate 通过 mock server
   try {
@@ -125,12 +140,16 @@ function startMock() {
       check('自动检查更新设置默认开启', settings && settings.general && settings.general.autoCheckUpdate === true, JSON.stringify(settings && settings.general && settings.general.autoCheckUpdate));
       const state2 = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.updateState()))()`);
       check('渲染层能看到上次暂存状态', state2 && state2.lastResult && state2.lastResult.phase === 'staged', JSON.stringify(state2 && state2.lastResult));
+      check('渲染层能读取持久化更新历史', state2 && Array.isArray(state2.history) &&
+        state2.history.some(r => r.result === 'success' && r.to === '1.7.2' && r.files === 88),
+        JSON.stringify(state2 && Array.isArray(state2.history) ? state2.history.slice(0, 2) : state2));
     }
   } catch (e) { check('应用验收无异常', false, e.stack || e.message); }
   finally {
     if (child.exitCode === null) await new Promise(r => { child.once('exit', r); setTimeout(() => { child.kill(); r(); }, 7000); });
     await sleep(300);
     if (backup === null) { try { fs.unlinkSync(settingsPath); } catch (e) {} } else fs.writeFileSync(settingsPath, backup, 'utf8');
+    if (historyBackup === null) { try { fs.unlinkSync(updater.HISTORY_FILE); } catch (e) {} } else fs.writeFileSync(updater.HISTORY_FILE, historyBackup, 'utf8');
     // 清理临时更新产物，避免污染后续验收
     try { fs.rmSync(updater.UPDATE_ROOT, { recursive: true, force: true }); } catch (e) {}
   }

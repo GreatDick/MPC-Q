@@ -338,8 +338,21 @@ class SettingsPanel {
     const v = await this.api.version();
     let mpvVersion = '未知';
     try { mpvVersion = await this.api.mpv('get_property', ['mpv-version']) || '未知'; } catch (e) {}
-    let state = { info: null, lastResult: null };
+    let state = { info: null, lastResult: null, history: [] };
     try { state = await this.api.updateState(); } catch (e) {}
+    const history = Array.isArray(state.history) ? state.history : [];
+    const historyHtml = history.length
+      ? history.slice(0, 8).map(h => {
+          const ok = h.result === 'success';
+          const when = h.time ? new Date(h.time).toLocaleString() : '';
+          const from = h.from ? 'v' + h.from : '—';
+          const to = h.to ? 'v' + h.to : '—';
+          const detail = ok
+            ? window.t('已更新到') + ' ' + to + (h.files ? ' · ' + h.files + ' ' + window.t('个文件') : '')
+            : window.t('更新失败') + (h.error ? ' · ' + h.error : '');
+          return `<div class="update-hist-row"><span class="hist-badge ${ok ? 'ok' : 'bad'}">${ok ? window.t('成功') : window.t('失败')}</span><span class="hist-versions">${from} → ${to}</span><span class="hist-detail">${detail}</span><time>${when}</time></div>`;
+        }).join('')
+      : `<div class="update-hist-empty">${window.t('暂无更新记录')}</div>`;
     this.body.innerHTML = `
       <div class="about-dialog" style="box-shadow:none;border:none;background:transparent;margin:auto;width:100%">
         <h2>MPC-Q</h2>
@@ -363,6 +376,10 @@ class SettingsPanel {
             <a class="mini-btn" id="btn-update-release" href="https://github.com/GreatDick/MPC-Q/releases" target="_blank" rel="noopener noreferrer">${window.t('查看发布页')}</a>
           </div>
           <p class="update-note">${window.t('更新包从 GitHub Releases 下载，校验通过后会在退出时自动替换并重启。配置文件与播放记录不受影响。')}</p>
+        </div>
+        <div class="update-history">
+          <div class="update-history-title">${window.t('更新历史')} <small>${window.t('记录保存在配置目录，不会因重启或清理临时文件而丢失')}</small></div>
+          <div class="update-history-list">${historyHtml}</div>
         </div>
         <p>保留 mpv 原生脚本、着色器、input.conf 与全部播放能力。<br>界面与 mpv 内核通过 JSON IPC 通信，插件无需任何适配。</p>
       </div>`;

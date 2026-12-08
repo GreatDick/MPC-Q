@@ -430,3 +430,17 @@ body.main-host #settings-overlay { display: none !important; }
 .update-banner-close { color: var(--fg-faint); font-size: 16px; line-height: 1; padding: 0 2px; }
 .update-banner-close:hover { color: var(--fg); }
 .hidden { display: none !important; }
+
+/* 更新历史（配置目录持久化记录） */
+.update-history { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-3); }
+.update-history-title { font-size: 13px; font-weight: 600; color: var(--fg); display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.update-history-title small { font-size: 11px; font-weight: 400; color: var(--fg-faint); }
+.update-history-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.update-hist-row { display: flex; align-items: center; gap: 10px; font-size: 12px; flex-wrap: wrap; }
+.update-hist-row .hist-badge { flex: 0 0 auto; padding: 2px 7px; border-radius: 10px; font-size: 11px; line-height: 1.4; }
+.update-hist-row .hist-badge.ok { color: #4ade80; background: rgba(74,222,128,.12); }
+.update-hist-row .hist-badge.bad { color: #f87171; background: rgba(248,113,113,.12); }
+.update-hist-row .hist-versions { color: var(--fg); font-variant-numeric: tabular-nums; }
+.update-hist-row .hist-detail { color: var(--fg-dim); }
+.update-hist-row time { color: var(--fg-faint); margin-left: auto; font-size: 11px; }
+.update-hist-empty { color: var(--fg-faint); font-size: 12px; padding: 4px 0; }

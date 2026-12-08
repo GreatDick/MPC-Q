@@ -120,6 +120,9 @@ const EN = {
   '更新包已就绪，退出播放器后将自动完成安装。': 'Update is ready. It will install when the player exits.',
   '正在下载更新…': 'Downloading update…', '正在解压更新…': 'Extracting update…',
   '已更新到': 'Updated to', '上次更新失败': 'Last update failed',
+  '更新历史': 'Update history', '暂无更新记录': 'No update records yet',
+  '成功': 'Success', '失败': 'Failed', '个文件': 'files',
+  '记录保存在配置目录，不会因重启或清理临时文件而丢失': 'Records are stored in the config directory and survive restarts and temp cleanup',
   '更新包从 GitHub Releases 下载，校验通过后会在退出时自动替换并重启。配置文件与播放记录不受影响。':
     'Updates are downloaded from GitHub Releases and installed on exit after verification. Settings and playback history are preserved.',
   '查看': 'View',

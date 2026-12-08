@@ -4,21 +4,48 @@
  * 等待主进程退出后，用暂存目录里的新文件覆盖安装目录，写回结果状态并重启播放器。
  * 每次覆盖前把被替换的旧文件移到备份目录，任一步失败就回滚，避免把安装搞坏。
  *
- * 用法：electron.exe --helper updater-helper.js <appDir> <stagingDir> <statusFile> <mainPid> <exeName>
+ * 用法：electron.exe --helper updater-helper.js <appDir> <stagingDir> <statusFile> <mainPid> <exeName> <historyFile>
  */
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const [appDir, stagingDir, statusFile, pidArg, exeName] = process.argv.slice(2);
+const [appDir, stagingDir, statusFile, pidArg, exeName, historyFile] = process.argv.slice(2);
 const mainPid = Number(pidArg) || 0;
 const backupDir = path.join(stagingDir, '_backup');
+
+function readStatus() {
+  try { return JSON.parse(fs.readFileSync(statusFile, 'utf8')) || {}; } catch (e) { return {}; }
+}
+// 初始 status 由主进程写入，带 version/to 与 from；后续状态沿用这些字段，避免 banner 显示空版本号。
+const initial = readStatus();
+const updateVersion = initial.version || '';
+const fromVersion = initial.from || '';
 
 function writeStatus(status) {
   try {
     fs.mkdirSync(path.dirname(statusFile), { recursive: true });
-    fs.writeFileSync(statusFile, JSON.stringify(Object.assign({ time: Date.now() }, status), null, 2), 'utf8');
+    const merged = Object.assign({ version: updateVersion, from: fromVersion }, status, { time: Date.now() });
+    fs.writeFileSync(statusFile, JSON.stringify(merged, null, 2), 'utf8');
   } catch (e) { /* 状态写失败不影响替换本身 */ }
+  // 所有终态（成功/失败/取消）都同步到配置目录的持久化历史。
+  if (status && status.phase === 'success') appendHistory({ result: 'success', files: status.files || 0 });
+  else if (status && status.phase === 'failed') appendHistory({ result: 'failed', error: status.error || '' });
+}
+
+/** 把更新结果写进配置目录的持久化历史（与临时 status 分开，重启后仍可查）。 */
+function appendHistory(record) {
+  if (!historyFile) return;
+  try {
+    fs.mkdirSync(path.dirname(historyFile), { recursive: true });
+    let records = [];
+    try {
+      const data = JSON.parse(fs.readFileSync(historyFile, 'utf8'));
+      if (Array.isArray(data.records)) records = data.records;
+    } catch (e) {}
+    records.unshift(Object.assign({ time: Date.now(), from: fromVersion, to: updateVersion }, record));
+    fs.writeFileSync(historyFile, JSON.stringify({ records: records.slice(0, 20) }, null, 2), 'utf8');
+  } catch (e) { /* 历史写失败不影响替换本身 */ }
 }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function alive(pid) {

@@ -266,8 +266,32 @@ function readStatus() {
 }
 function clearStatus() { try { fs.unlinkSync(STATUS_FILE); } catch (e) {} }
 
+// ---------- 持久化更新历史（写入配置目录，不受临时目录清理影响） ----------
+// 由独立 helper 在替换完成后直接落盘，记录 from→to、结果与时间；最多保留 20 条。
+const HISTORY_FILE = path.join(require('./config').DATA_DIR, 'update-history.json');
+const HISTORY_LIMIT = 20;
+
+function readHistory() {
+  try {
+    const data = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
+    return Array.isArray(data.records) ? data.records : [];
+  } catch (e) { return []; }
+}
+
+/** 追加一条更新结果记录；to 为空时表示回滚/取消，仅保留最近的 HISTORY_LIMIT 条。 */
+function appendHistory(record) {
+  try {
+    fs.mkdirSync(path.dirname(HISTORY_FILE), { recursive: true });
+    const records = readHistory();
+    records.unshift(Object.assign({ time: Date.now() }, record));
+    fs.writeFileSync(HISTORY_FILE, JSON.stringify({ records: records.slice(0, HISTORY_LIMIT) }, null, 2), 'utf8');
+    return records.slice(0, HISTORY_LIMIT);
+  } catch (e) { return []; }
+}
+
 module.exports = {
   parseVersion, compareVersions, apiBase, assetNameFor, checkUpdate, downloadFile,
   listZip, extractZip, stagingDir, isStagingReady, prepare, writeStatus, readStatus, clearStatus,
-  UPDATE_ROOT, STATUS_FILE
+  readHistory, appendHistory,
+  UPDATE_ROOT, STATUS_FILE, HISTORY_FILE
 };

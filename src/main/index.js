@@ -417,7 +417,8 @@ function updateState() {
     arch: process.arch,
     busy: updateBusy,
     info: updateInfo,
-    lastResult: last && last.phase ? last : null
+    lastResult: last && last.phase ? last : null,
+    history: updater.readHistory()
   };
 }
 
@@ -453,8 +454,8 @@ function launchUpdateHelper() {
       ? path.join(process.resourcesPath, 'updater-helper.js')
       : path.join(__dirname, 'updater-helper.js');
     const appDir = path.dirname(app.getPath('exe'));
-    updater.writeStatus({ phase: 'installing', version });
-    const child = spawn(process.execPath, [helper, appDir, dir, updater.STATUS_FILE, String(process.pid), path.basename(app.getPath('exe'))], {
+    updater.writeStatus({ phase: 'installing', version, from: app.getVersion() });
+    const child = spawn(process.execPath, [helper, appDir, dir, updater.STATUS_FILE, String(process.pid), path.basename(app.getPath('exe')), updater.HISTORY_FILE], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       detached: true,
       stdio: 'ignore'
