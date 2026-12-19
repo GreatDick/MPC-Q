@@ -565,24 +565,78 @@ async function prepareUpdate() {
   } catch (e) {
     updateBusy = false;
     const err = e && e.message ? e.message : String(e);
+    // 失败后清理半成品暂存目录与旧状态，避免退出时误把不完整目录当成待安装更新。
+    try { fs.rmSync(updater.stagingDir(info.version, process.arch), { recursive: true, force: true }); } catch (e2) {}
+    updater.clearStatus();
     notifyUpdate('error', { error: err });
     return { ok: false, error: err };
   }
 }
 
-/** 退出前拉起 helper：等主进程退出后替换文件并重启。仅在打包环境执行。 */
+// Electron 以 ELECTRON_RUN_AS_NODE 运行 helper 时仍需读取这些运行时文件。
+const HELPER_RUNTIME_FILES = ['icudtl.dat', 'snapshot_blob.bin', 'v8_context_snapshot.bin', 'resources.pak', 'chrome_100_percent.pak', 'chrome_200_percent.pak'];
+
+/**
+ * 在临时目录准备一份独立的运行时副本（exe + 必需的 pak/快照/DLL + helper 脚本）。
+ * 关键：helper 绝不能直接从安装目录运行——Electron 运行时会映射并锁定安装目录里的
+ * icudtl.dat 等文件，导致 helper 想用新版本覆盖它们时 EBUSY，整个 OTA 必然失败回滚。
+ */
+function prepareHelperRuntime(appDir, helperSrc) {
+  const runtimeDir = path.join(updater.UPDATE_ROOT, `helper-runtime-${process.pid}-${Date.now()}`);
+  try {
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    const exeName = path.basename(process.execPath);
+    fs.copyFileSync(process.execPath, path.join(runtimeDir, exeName));
+    for (const f of HELPER_RUNTIME_FILES) {
+      const src = path.join(appDir, f);
+      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(runtimeDir, f));
+    }
+    // 根目录下的 DLL 一并复制，保证 Node 模式的依赖齐全（复制失败的单个 DLL 可忽略）。
+    try {
+      for (const f of fs.readdirSync(appDir)) {
+        if (!/\.dll$/i.test(f)) continue;
+        try { fs.copyFileSync(path.join(appDir, f), path.join(runtimeDir, f)); } catch (e) {}
+      }
+    } catch (e) {}
+    const helper = path.join(runtimeDir, 'updater-helper.js');
+    fs.copyFileSync(helperSrc, helper);
+    return { runtimeDir, exe: path.join(runtimeDir, exeName), helper };
+  } catch (e) {
+    try { fs.rmSync(runtimeDir, { recursive: true, force: true }); } catch (e2) {}
+    return null;
+  }
+}
+
+/** 清理历史 helper 运行时副本（helper 退出后才能删干净，删除失败的留待下次启动再清）。 */
+function cleanupHelperRuntimes() {
+  try {
+    for (const name of fs.readdirSync(updater.UPDATE_ROOT)) {
+      if (!/^helper-runtime-/.test(name)) continue;
+      try { fs.rmSync(path.join(updater.UPDATE_ROOT, name), { recursive: true, force: true }); } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+/** 退出前拉起 helper：等主进程退出后替换文件并重启。 */
 function launchUpdateHelper() {
   try {
+    // 只认「已完整暂存」的状态：准备失败/半成品暂存目录绝不能进入替换流程。
     const status = updater.readStatus();
-    const version = (status && status.version) || (updateInfo && updateInfo.version);
+    if (!status || status.phase !== 'staged') return false;
+    const version = status.version || '';
     if (!version || !updater.isStagingReady(version, process.arch)) return false;
     const dir = updater.stagingDir(version, process.arch);
-    const helper = app.isPackaged
+    const helperSrc = app.isPackaged
       ? path.join(process.resourcesPath, 'updater-helper.js')
       : path.join(__dirname, 'updater-helper.js');
     const appDir = path.dirname(app.getPath('exe'));
+    const exeName = path.basename(app.getPath('exe'));
+    const rt = prepareHelperRuntime(appDir, helperSrc);
     updater.writeStatus({ phase: 'installing', version, from: app.getVersion() });
-    const child = spawn(process.execPath, [helper, appDir, dir, updater.STATUS_FILE, String(process.pid), path.basename(app.getPath('exe')), updater.HISTORY_FILE], {
+    const args = [rt ? rt.helper : helperSrc, appDir, dir, updater.STATUS_FILE, String(process.pid), exeName, updater.HISTORY_FILE];
+    // 运行时副本准备失败时退回安装目录内的 exe（可能因文件占用而失败，但比不尝试好）。
+    const child = spawn(rt ? rt.exe : process.execPath, args, {
+      cwd: rt ? rt.runtimeDir : appDir,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       detached: true,
       stdio: 'ignore'
@@ -1203,12 +1257,28 @@ app.whenReady().then(() => {
   registerIpc();
   createWindow();
 
+  // 清理上次更新遗留的 helper 运行时副本（helper 进程退出后其 exe 才能删除）。
+  setTimeout(cleanupHelperRuntimes, 1500);
+  setTimeout(cleanupHelperRuntimes, 6000);
+
   // 更新完成后由 helper 重启：启动时提示结果并清理暂存目录。
   const lastStatus = updater.readStatus();
-  if (lastStatus && (lastStatus.phase === 'success' || lastStatus.phase === 'failed')) {
+  if (lastStatus && (lastStatus.phase === 'success' || lastStatus.phase === 'failed' || lastStatus.phase === 'installing')) {
     setTimeout(() => {
-      notifyUpdate(lastStatus.phase, { version: lastStatus.version, error: lastStatus.error });
+      // 'installing' 残留说明 helper 没能跑完（被中断/异常退出），按失败上报，避免界面永远停在“正在安装”。
+      const interrupted = lastStatus.phase === 'installing';
+      const phase = interrupted ? 'failed' : lastStatus.phase;
+      const error = interrupted ? '更新进程未完成替换（可能被中断），请重试' : lastStatus.error;
+      if (interrupted) {
+        try { updater.appendHistory({ from: lastStatus.from || '', to: lastStatus.version || '', result: 'failed', error }); } catch (e) {}
+      }
+      notifyUpdate(phase, { version: lastStatus.version, error });
       try { fs.rmSync(updater.stagingDir(lastStatus.version || '', process.arch), { recursive: true, force: true }); } catch (e) {}
+      // 更新成功后删除已用过的更新包缓存，避免临时目录长期残留约 150MB 的 zip。
+      if (phase === 'success' && lastStatus.version) {
+        const zipName = `MPC-Q-${lastStatus.version}-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`;
+        try { fs.rmSync(path.join(updater.UPDATE_ROOT, zipName), { force: true }); } catch (e) {}
+      }
       updater.clearStatus();
     }, 800);
   }

@@ -118,6 +118,30 @@ function startMock() {
     check('暂存状态可读写', st && st.phase === 'staged' && st.version === '9.9.9', JSON.stringify(st));
   } catch (e) { check('下载解压无异常', false, e.stack || e.message); }
 
+  // 暂存完整性标记：半成品暂存目录不能被当成可安装更新
+  try {
+    const dir = updater.stagingDir(info.version, process.arch);
+    check('完整解压的暂存目录带完成标记', updater.isStagingReady(info.version, process.arch) && fs.existsSync(path.join(dir, updater.READY_MARKER)));
+    const marker = path.join(dir, updater.READY_MARKER);
+    const saved = fs.readFileSync(marker);
+    fs.unlinkSync(marker);
+    check('缺少完成标记的暂存目录不允许安装', !updater.isStagingReady(info.version, process.arch));
+    fs.writeFileSync(marker, saved);
+    check('恢复标记后重新判定为就绪', updater.isStagingReady(info.version, process.arch));
+  } catch (e) { check('暂存完整性校验无异常', false, e.stack || e.message); }
+
+  // SHA-256 校验工具
+  try {
+    const h = updater.parseSha256('sha256:' + 'AB'.repeat(32));
+    check('解析 GitHub digest 为 sha256', h === 'ab'.repeat(32), h);
+    check('无 digest 返回空串', updater.parseSha256('') === '' && updater.parseSha256(undefined) === '' && updater.parseSha256('md5:abc') === '');
+    const tmpFile = path.join(updater.UPDATE_ROOT, 'sha-test.bin');
+    fs.writeFileSync(tmpFile, 'abc');
+    check('sha256File 计算结果正确', updater.sha256File(tmpFile) === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    try { fs.unlinkSync(tmpFile); } catch (e) {}
+    check('更新模块提供 withNoAsar 包装', typeof updater.withNoAsar === 'function' && updater.withNoAsar(() => 42) === 42);
+  } catch (e) { check('SHA-256 工具无异常', false, e.stack || e.message); }
+
   // 启动 app，验证渲染层能读取更新状态与设置项
   const settingsPath = path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json');
   const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;

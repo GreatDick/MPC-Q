@@ -10,6 +10,7 @@ const path = require('path');
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
+const crypto = require('crypto');
 
 const REPO = 'GreatDick/MPC-Q';
 const DEFAULT_API_BASE = 'https://api.github.com';
@@ -105,8 +106,21 @@ async function checkUpdate(currentVersion, arch) {
     notes: typeof data.body === 'string' ? data.body.slice(0, 4000) : '',
     publishedAt: data.published_at || '',
     htmlUrl: data.html_url || '',
-    asset: asset ? { name: asset.name, url: asset.browser_download_url, size: Number(asset.size) || 0 } : null
+    // GitHub Releases 会为每个资产提供 sha256 digest（形如 "sha256:<hex>"），用于校验下载完整性。
+    asset: asset ? { name: asset.name, url: asset.browser_download_url, size: Number(asset.size) || 0, digest: typeof asset.digest === 'string' ? asset.digest : '' } : null
   };
+}
+
+/** 提取 GitHub 资产 digest 中的 sha256 十六进制值；没有或格式不符返回空串。 */
+function parseSha256(digest) {
+  const m = /^sha256:([0-9a-f]{64})$/i.exec(String(digest || '').trim());
+  return m ? m[1].toLowerCase() : '';
+}
+
+function sha256File(file) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch (e) { return ''; }
 }
 
 function downloadFile(url, dest, expectedSize, onProgress) {
@@ -201,6 +215,21 @@ function listZip(zipPath) {
   }
 }
 
+/** 暂存目录完整解压后的标记文件名；没有它的暂存目录视为半成品，绝不能被安装。 */
+const READY_MARKER = '.mpcq-ready';
+
+/**
+ * 临时关闭 Electron 的 asar 支持再执行同步文件操作。
+ * Electron 主进程的 fs 补丁会把 `resources/app.asar` 当成 asar 归档来“写”，
+ * 直接 writeFileSync 会抛 `Invalid package <path>`；关闭后按普通二进制文件读写。
+ * 包内所有模块与窗口都在启动时已加载，且回调为同步函数，不会影响应用自身的 asar 读取。
+ */
+function withNoAsar(fn) {
+  const prev = process.noAsar;
+  process.noAsar = true;
+  try { return fn(); } finally { process.noAsar = prev; }
+}
+
 /** 纯 Node 解压 ZIP（支持 store / deflate），带 zip-slip 防护。 */
 function extractZip(zipPath, destDir, onProgress) {
   const { buf, entries } = listZip(zipPath);
@@ -223,7 +252,8 @@ function extractZip(zipPath, destDir, onProgress) {
     else throw new Error(`不支持的压缩方式 ${e.method}`);
     if (data.length !== e.uncompSize) throw new Error('更新包解压大小不符');
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, data);
+    // 仅对写入动作关闭 asar 补丁（resources/app.asar 需要按普通二进制文件落盘）。
+    withNoAsar(() => fs.writeFileSync(target, data));
     done++;
     if (onProgress) onProgress({ done, total: entries.length, percent: Math.round(done / entries.length * 100) });
   }
@@ -236,7 +266,8 @@ function stagingDir(version, arch) {
 
 function isStagingReady(version, arch) {
   const dir = stagingDir(version, arch);
-  return fs.existsSync(path.join(dir, 'MPC-Q.exe'));
+  // 必须同时存在主程序与“解压完成”标记，半成品（例如解压中途失败留下的目录）不能被安装。
+  return fs.existsSync(path.join(dir, 'MPC-Q.exe')) && fs.existsSync(path.join(dir, READY_MARKER));
 }
 
 /** 下载 + 校验 + 解压到暂存目录；成功后返回暂存目录。 */
@@ -246,14 +277,40 @@ async function prepare(version, asset, arch, onProgress) {
   const dir = stagingDir(version, arch);
   if (isStagingReady(version, arch)) return dir;
   const zipPath = path.join(UPDATE_ROOT, path.basename(asset.name || 'update.zip'));
-  if (!fs.existsSync(zipPath) || (asset.size && fs.statSync(zipPath).size !== asset.size)) {
+  const expectedHash = parseSha256(asset.digest);
+  const zipValid = () => {
+    try {
+      if (!fs.existsSync(zipPath)) return false;
+      if (asset.size && fs.statSync(zipPath).size !== asset.size) return false;
+      if (expectedHash && sha256File(zipPath) !== expectedHash) return false;
+      return true;
+    } catch (e) { return false; }
+  };
+  // 本地已有同名缓存时也要核对大小与 SHA-256：缓存损坏（半截文件、被其它版本覆盖）不能直接拿去解压。
+  if (!zipValid()) {
+    try { fs.rmSync(zipPath, { force: true }); } catch (e) {}
     await downloadFile(asset.url, zipPath, asset.size, p => onProgress && onProgress({ phase: 'download', ...p }));
+    if (!zipValid()) {
+      try { fs.rmSync(zipPath, { force: true }); } catch (e) {}
+      const got = fs.existsSync(zipPath) ? sha256File(zipPath) : '';
+      throw new Error(expectedHash
+        ? `更新包校验失败（SHA-256 不匹配，期望 ${expectedHash.slice(0, 12)}…，实际 ${String(got).slice(0, 12) || '空'}…）`
+        : '更新包校验失败（文件大小与发布信息不一致）');
+    }
   }
   const entries = listZip(zipPath);
   if (!entries.entries.some(e => /(^|\/)MPC-Q\.exe$/i.test(e.name))) throw new Error('更新包缺少主程序');
-  fs.rmSync(dir, { recursive: true, force: true });
-  extractZip(zipPath, dir, p => onProgress && onProgress({ phase: 'extract', ...p }));
-  if (!isStagingReady(version, arch)) throw new Error('更新包解压后缺少主程序');
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    extractZip(zipPath, dir, p => onProgress && onProgress({ phase: 'extract', ...p }));
+    if (!fs.existsSync(path.join(dir, 'MPC-Q.exe'))) throw new Error('更新包解压后缺少主程序');
+    fs.writeFileSync(path.join(dir, READY_MARKER), String(version || ''));
+  } catch (e) {
+    // 失败时清掉半成品暂存目录与可能损坏的缓存 zip，避免后续再拿它去安装或反复失败。
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e2) {}
+    try { fs.rmSync(zipPath, { force: true }); } catch (e2) {}
+    throw e;
+  }
   return dir;
 }
 
@@ -292,6 +349,6 @@ function appendHistory(record) {
 module.exports = {
   parseVersion, compareVersions, apiBase, assetNameFor, checkUpdate, downloadFile,
   listZip, extractZip, stagingDir, isStagingReady, prepare, writeStatus, readStatus, clearStatus,
-  readHistory, appendHistory,
+  readHistory, appendHistory, parseSha256, sha256File, withNoAsar, READY_MARKER,
   UPDATE_ROOT, STATUS_FILE, HISTORY_FILE
 };
