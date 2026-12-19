@@ -71,6 +71,17 @@ class ContextMenu {
         return this.item(label.length > 56 ? label.slice(0, 26) + '…' + label.slice(-27) : label, `recent:${i}`);
       })
       : [this.item('暂无最近播放', 'noop', false)];
+    // 睡眠定时（到点自动暂停播放）
+    const sleepRem = (this.h.player && typeof this.h.player.getSleepTimer === 'function')
+      ? this.h.player.getSleepTimer() : 0;
+    const sleepItems = [15, 30, 45, 60, 90, 120].map(m =>
+      this.item(`${m} ${window.t('分钟')}`, `sleep:${m}`));
+    if (sleepRem > 0) {
+      const remText = formatTime(Math.ceil(sleepRem / 1000));
+      sleepItems.push(this.sep());
+      sleepItems.push(this.item(`${window.t('取消定时')} (${window.t('剩余')} ${remText})`, 'sleep:0'));
+    }
+    const playlistCount = Array.isArray(s.playlist) ? s.playlist.length : 0;
 
     const items = [
       this.sub('文件', [
@@ -80,6 +91,9 @@ class ContextMenu {
         this.item('添加文件到播放列表…\tCtrl+Shift+O', 'open-folder'),
         this.item('重新播放最近视频', 'replay-recent'),
         this.sub('最近播放', recentItems, recent.length > 0),
+        this.item('媒体信息…', 'media-info', playing),
+        this.item('打开文件所在文件夹', 'show-in-folder', playing),
+        this.item('导出播放列表 (M3U)…', 'playlist-export', playlistCount > 0),
         this.sep(),
         this.check('显示播放列表', 'playlist-toggle', !document.getElementById('playlist-panel').classList.contains('hidden')),
         this.item('打开 mpv 配置目录', 'config-dir'),
@@ -115,7 +129,8 @@ class ContextMenu {
           this.item(abLabel, 'ab-loop', playing),
           this.item('清除 A-B 循环', 'ab-clear', playing && aSet)
         ], playing),
-        this.sub('章节', chapterItems, playing && chapters.length > 0)
+        this.sub('章节', chapterItems, playing && chapters.length > 0),
+        this.sub('睡眠定时', sleepItems)
       ]),
 
       this.sub('画面', [
@@ -124,7 +139,8 @@ class ContextMenu {
         this.sep(),
         this.sub('截图', [
           this.item('截图（不含字幕）\tS', 'screenshot:video', playing),
-          this.item('截图（含字幕）', 'screenshot:subtitles', playing)
+          this.item('截图（含字幕）', 'screenshot:subtitles', playing),
+          this.item('复制画面到剪贴板\tCtrl+C', 'copy-frame', playing)
         ]),
         this.item('打开截图目录', 'screenshot-dir'),
         this.sep(),
@@ -201,6 +217,27 @@ class ContextMenu {
     if (id === 'open-url') return this.h.openUrlDialog(false);
     if (id === 'open-url-append') return this.h.openUrlDialog(true);
     if (id === 'playlist-toggle') return this.h.togglePlaylist();
+    if (id === 'media-info') { if (this.h.showMediaInfo) return this.h.showMediaInfo(); return; }
+    if (id === 'show-in-folder') {
+      const ok = await api.showInFolder();
+      return this.h.toast(ok ? '已在资源管理器中定位文件' : '当前播放的不是本地文件');
+    }
+    if (id === 'playlist-export') {
+      const r = await api.exportPlaylist();
+      if (r && r.ok) return this.h.toast(window.t('已导出播放列表') + ' (' + r.count + ')');
+      if (!r || r.error !== 'cancelled') return this.h.toast(window.t('导出失败:') + ' ' + ((r && r.error) || window.t('未知错误')));
+      return;
+    }
+    if (id === 'copy-frame') return this.h.player.copyFrame(false);
+    if (id.startsWith('sleep:')) {
+      const minutes = Number(id.slice(6));
+      if (!Number.isFinite(minutes) || minutes <= 0) {
+        this.h.player.cancelSleepTimer();
+        return this.h.toast('已取消睡眠定时');
+      }
+      this.h.player.setSleepTimer(minutes);
+      return this.h.toast(window.t('睡眠定时: ') + minutes + ' ' + window.t('分钟'));
+    }
     if (id === 'config-dir') return api.openPath('config');
     if (id === 'screenshot-dir') return api.openPath('screenshots');
     if (id === 'quit') return api.windowAction('close');

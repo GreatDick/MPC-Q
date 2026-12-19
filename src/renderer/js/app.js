@@ -36,8 +36,25 @@
   function clearPlaylist() { player.clearPlaylist(); }
   const settingsProxy = { open: section => api.settingsOpen(section) };
   const openUrlDialog = append => api.openUrlDialog(!!append);
+  async function showMediaInfo() {
+    if (!player.mediaLoaded) { toast('没有正在播放的媒体'); return; }
+    try {
+      const props = await api.getProps(['path', 'filename', 'file-size', 'duration', 'video-params', 'audio-params',
+        'video-codec', 'audio-codec', 'container-fps', 'video-bitrate', 'audio-bitrate', 'hwdec-current',
+        'file-format', 'current-vo', 'current-ao', 'metadata']);
+      api.overlayShow('mediainfo', props || {});
+    } catch (e) { toast('读取媒体信息失败'); }
+  }
+  function isShortcutsOpen() {
+    const panel = document.getElementById('shortcuts-panel');
+    return !!(panel && !panel.classList.contains('hidden') && document.body.classList.contains('side-panel-open'));
+  }
+  function toggleShortcuts() {
+    if (isShortcutsOpen()) api.overlayHide();
+    else api.overlayShow('shortcuts');
+  }
   const contextMenu = new ContextMenu(api, player, {
-    openDialog, showAbout, settings: settingsProxy, setStatusBar, togglePlaylist, clearPlaylist,
+    openDialog, showAbout, showMediaInfo, settings: settingsProxy, setStatusBar, togglePlaylist, clearPlaylist,
     openUrlDialog, toast, player, stop: () => player.stop(), getRecent: () => recentFiles
   });
 
@@ -184,6 +201,12 @@
     if (e.ctrlKey && e.shiftKey && (e.key === 'u' || e.key === 'U')) { e.preventDefault(); openUrlDialog(true); return; }
     if (e.ctrlKey && e.key === ',') { e.preventDefault(); api.settingsOpen(); return; }
     if (e.ctrlKey && (e.key === 'q' || e.key === 'Q')) { e.preventDefault(); api.windowAction('close'); return; }
+    if (e.key === 'F1' || (e.shiftKey && e.key === '?')) { e.preventDefault(); toggleShortcuts(); return; }
+    if (e.ctrlKey && !e.shiftKey && (e.key === 'c' || e.key === 'C') && player.mediaLoaded) {
+      e.preventDefault();
+      player.copyFrame(false);
+      return;
+    }
     if (e.ctrlKey && (e.key === 'd' || e.key === 'D')) {
       e.preventDefault();
       api.mpv('script-message-to', ['danmaku_xml', 'toggle']);
@@ -321,7 +344,7 @@
     if (Array.isArray(props.playlist)) player.onPlaylistChange(props.playlist);
   });
 
-  window.__mpcq = { player, settings: settingsProxy, api, contextMenu };
+  window.__mpcq = { player, settings: settingsProxy, api, contextMenu, showMediaInfo, toggleShortcuts };
 })();
 
 function escapeHtml(str) {

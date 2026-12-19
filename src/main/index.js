@@ -1,6 +1,6 @@
 'use strict';
 /** MPC-Q 主进程。 */
-const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu, clipboard, nativeImage } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -943,6 +943,75 @@ async function clearPlayback() {
   return true;
 }
 
+/** 把当前画面截取到临时 PNG 并写入系统剪贴板（mpv 截图失败时退回到默认模式重试一次）。 */
+async function copyFrameToClipboard(withSubtitles) {
+  if (!mpv || !mpv.ready) return { ok: false, error: 'mpv 未就绪' };
+  const cur = await mpv.getProperty('path');
+  if (!cur || !String(cur).trim()) return { ok: false, error: '没有正在播放的画面' };
+  let dir = '';
+  let file = '';
+  try {
+    dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'mpcq-frame-'));
+    file = path.join(dir, 'frame.png');
+    let lastErr = null;
+    const modes = withSubtitles ? ['subtitles', null] : ['video', null];
+    for (const mode of modes) {
+      try {
+        try { fs.unlinkSync(file); } catch (e) { /* 首次不存在 */ }
+        if (mode) await mpv.command('screenshot-to-file', file, mode);
+        else await mpv.command('screenshot-to-file', file);
+        if (fs.existsSync(file) && fs.statSync(file).size > 0) { lastErr = null; break; }
+        lastErr = '截图未生成';
+      } catch (e) {
+        lastErr = e && e.message ? e.message : String(e);
+      }
+    }
+    if (lastErr || !fs.existsSync(file)) return { ok: false, error: lastErr || '截图未生成' };
+    const img = nativeImage.createFromPath(file);
+    if (img.isEmpty()) return { ok: false, error: '截图读取失败' };
+    clipboard.writeImage(img);
+    if (clipboard.readImage().isEmpty()) return { ok: false, error: '写入剪贴板失败' };
+    const size = img.getSize();
+    return { ok: true, width: size.width, height: size.height };
+  } catch (e) {
+    return { ok: false, error: e && e.message ? e.message : String(e) };
+  } finally {
+    if (dir) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* 忽略清理失败 */ } }
+  }
+}
+
+/** 把当前播放列表导出为标准 M3U/M3U8 文本文件（目标路径为空时弹出保存对话框）。 */
+async function exportPlaylist(targetPath) {
+  if (!mpv || !mpv.ready) return { ok: false, error: 'mpv 未就绪' };
+  const pl = await mpv.getProperty('playlist');
+  const items = (Array.isArray(pl) ? pl : [])
+    .map(x => (x && typeof x === 'object' && x.filename) ? String(x.filename) : '')
+    .filter(Boolean);
+  if (!items.length) return { ok: false, error: '播放列表为空' };
+  let dest = typeof targetPath === 'string' ? targetPath : '';
+  if (!dest) {
+    if (process.env.MPCQ_TEST_NO_DIALOG === '1') return { ok: false, error: 'cancelled' };
+    const res = await dialog.showSaveDialog(isAlive(mainWindow) ? mainWindow : undefined, {
+      title: '导出播放列表',
+      defaultPath: 'playlist.m3u8',
+      filters: [
+        { name: 'M3U 播放列表', extensions: ['m3u8', 'm3u'] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    });
+    if (res.canceled || !res.filePath) return { ok: false, error: 'cancelled' };
+    dest = res.filePath;
+  }
+  const lines = ['#EXTM3U'];
+  for (const f of items) {
+    const title = URL_RE.test(f) ? f : path.basename(f);
+    lines.push(`#EXTINF:-1,${String(title).replace(/[\r\n]/g, ' ')}`);
+    lines.push(f);
+  }
+  fs.writeFileSync(dest, lines.join('\r\n') + '\r\n', 'utf8');
+  return { ok: true, path: dest, count: items.length };
+}
+
 // ---------- IPC ----------
 function registerIpc() {
   ipcMain.handle('app:get-settings', () => config.get());
@@ -991,6 +1060,21 @@ function registerIpc() {
     return (typeof file === 'string' && DANMAKU_EXT_RE.test(file) && fs.existsSync(file)) ? loadDanmakuFile(file) : false;
   });
   ipcMain.handle('app:clear-playlist', () => clearPlayback());
+  ipcMain.handle('app:copy-frame', (_e, withSubtitles) => copyFrameToClipboard(!!withSubtitles));
+  ipcMain.handle('app:export-playlist', () => {
+    const testPath = process.env.MPCQ_TEST_NO_DIALOG === '1' && process.env.MPCQ_TEST_EXPORT_PATH
+      ? process.env.MPCQ_TEST_EXPORT_PATH : undefined;
+    return exportPlaylist(testPath).catch(err => ({ ok: false, error: err && err.message ? err.message : String(err) }));
+  });
+  ipcMain.handle('app:show-in-folder', () => {
+    const p = currentFile;
+    if (!p || URL_RE.test(p)) return false;
+    try {
+      if (!fs.existsSync(p)) return false;
+      if (process.env.MPCQ_TEST_NO_SHELL !== '1') shell.showItemInFolder(p);
+      return true;
+    } catch (e) { return false; }
+  });
   ipcMain.handle('app:open-url-window', (_e, append) => openUrlWindow(!!append));
   ipcMain.handle('app:close-url-window', () => closeUrlWindow());
   ipcMain.handle('app:recent-urls', () => recentUrls());

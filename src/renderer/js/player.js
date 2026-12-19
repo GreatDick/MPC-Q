@@ -20,6 +20,8 @@ class PlayerController {
     this.audioOnly = false;
     this.dragHidden = false;
     this._endTimer = null;
+    this._sleepEndAt = 0;
+    this._sleepInterval = null;
     this.showOsc = false;
     this.onStateChange = null;
     this.onPlaylistChange = null;
@@ -48,6 +50,8 @@ class PlayerController {
       statusFps: document.getElementById('status-fps'),
       statusChapter: document.getElementById('status-chapter'),
       statusChapterSep: document.getElementById('status-chapter-sep'),
+      statusSleep: document.getElementById('status-sleep'),
+      statusSleepSep: document.getElementById('status-sleep-sep'),
       statusTime: document.getElementById('status-time'),
       centerHint: document.getElementById('center-hint'),
       audioView: document.getElementById('audio-view'),
@@ -481,6 +485,69 @@ class PlayerController {
       if (res && res.error) this.showToast('截图失败: ' + res.error, 3000);
       else this.showToast('截图已保存');
     }).catch(err => this.showToast('截图失败: ' + (err && err.message ? err.message : err), 3000));
+  }
+
+  /** 把当前画面复制到剪贴板（主进程用 mpv 截图到临时 PNG 后写入 Electron clipboard）。 */
+  async copyFrame(withSubtitles = false) {
+    if (!this.mediaLoaded) {
+      this.showToast('没有正在播放的画面', 2600);
+      return { ok: false, error: '没有正在播放的画面' };
+    }
+    try {
+      const res = await this.api.copyFrame(!!withSubtitles);
+      if (res && res.ok) this.showToast('已复制画面到剪贴板');
+      else this.showToast('复制画面失败: ' + ((res && res.error) || '未知错误'), 3200);
+      return res;
+    } catch (e) {
+      const err = e && e.message ? e.message : String(e);
+      this.showToast('复制画面失败: ' + err, 3200);
+      return { ok: false, error: err };
+    }
+  }
+
+  // ---------- 睡眠定时 ----------
+  getSleepTimer() { return this._sleepEndAt ? Math.max(0, this._sleepEndAt - Date.now()) : 0; }
+
+  /** 设置睡眠定时（分钟），到点自动暂停播放；传入 0 或非法值等于取消。 */
+  setSleepTimer(minutes) {
+    this.cancelSleepTimer();
+    const m = Number(minutes);
+    if (!Number.isFinite(m) || m <= 0) return 0;
+    this._sleepEndAt = Date.now() + m * 60000;
+    if (!this._sleepInterval) this._sleepInterval = setInterval(() => this.tickSleepTimer(), 500);
+    this.renderSleepTimer();
+    return m;
+  }
+
+  cancelSleepTimer(render = true) {
+    if (this._sleepInterval) { clearInterval(this._sleepInterval); this._sleepInterval = null; }
+    this._sleepEndAt = 0;
+    if (render) this.renderSleepTimer();
+  }
+
+  tickSleepTimer() {
+    if (!this._sleepEndAt) return;
+    if (Date.now() >= this._sleepEndAt) {
+      this.cancelSleepTimer();
+      this.api.mpv('set_property', ['pause', true]).catch(() => {});
+      this.showToast('睡眠定时已到，已暂停播放', 4000);
+      return;
+    }
+    this.renderSleepTimer();
+  }
+
+  renderSleepTimer() {
+    const el = this.el.statusSleep;
+    const sep = this.el.statusSleepSep;
+    if (!el) return;
+    const remMs = this.getSleepTimer();
+    const on = remMs > 0;
+    el.classList.toggle('hidden', !on);
+    if (sep) sep.classList.toggle('hidden', !on);
+    if (on) {
+      const text = '⏱ ' + formatTime(Math.ceil(remMs / 1000));
+      if (el.textContent !== text) el.textContent = text;
+    }
   }
 }
 

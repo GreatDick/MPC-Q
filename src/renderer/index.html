@@ -97,6 +97,8 @@
     <span id="status-fps">—</span>
     <span class="sep hidden" id="status-chapter-sep"></span>
     <span id="status-chapter" class="status-chapter hidden"></span>
+    <span class="sep hidden" id="status-sleep-sep"></span>
+    <span id="status-sleep" class="status-sleep hidden" title="睡眠定时"></span>
     <span class="spacer"></span>
     <span id="status-time">00:00 / 00:00</span>
   </div>
@@ -110,6 +112,7 @@
     <div class="panel-actions">
       <button id="btn-pl-add" class="mini-btn">添加文件</button>
       <button id="btn-pl-add-url" class="mini-btn">添加网络地址</button>
+      <button id="btn-pl-export" class="mini-btn">导出 M3U</button>
       <button id="btn-pl-clear" class="mini-btn">清空</button>
     </div>
     <ul id="playlist-items"></ul>
@@ -118,6 +121,10 @@
 
   <!-- 轨道选择 -->
   <div id="track-menu" class="track-menu hidden"></div>
+
+  <!-- 快捷键帮助 / 媒体信息（右侧面板，由 panels.js 动态渲染） -->
+  <aside id="shortcuts-panel" class="panel hidden"></aside>
+  <aside id="mediainfo-panel" class="panel hidden"></aside>
 
   <!-- 关于 -->
   <div id="about-overlay" class="overlay hidden">

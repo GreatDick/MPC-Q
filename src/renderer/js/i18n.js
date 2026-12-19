@@ -228,7 +228,41 @@ const EN = {
   '窗口置顶: 开启': 'Always on top: On', '窗口置顶: 关闭': 'Always on top: Off',
   '截图失败:': 'Screenshot failed:',
   '已切换脚本开关，重启播放器后生效': 'Script toggled; takes effect after restart',
-  '实时渲染测试画面': 'Live rendered test pattern'
+  '实时渲染测试画面': 'Live rendered test pattern',
+  // v1.10.0 新增功能：睡眠定时 / 快捷键面板 / 复制画面 / 媒体信息 / 导出播放列表
+  '分钟': 'min', '睡眠定时': 'Sleep timer', '取消定时': 'Cancel timer', '剩余': 'Remaining',
+  '睡眠定时: ': 'Sleep timer: ', '睡眠定时已到，已暂停播放': 'Sleep timer reached; playback paused',
+  '已取消睡眠定时': 'Sleep timer cancelled',
+  '媒体信息…': 'Media information…', '媒体信息': 'Media information',
+  '打开文件所在文件夹': 'Show in folder', '已在资源管理器中定位文件': 'Revealed in Explorer',
+  '当前播放的不是本地文件': 'The current media is not a local file',
+  '没有正在播放的媒体': 'No media is playing', '读取媒体信息失败': 'Failed to read media info',
+  '导出播放列表 (M3U)…': 'Export playlist (M3U)…', '导出 M3U': 'Export M3U',
+  '已导出播放列表': 'Playlist exported', '导出失败:': 'Export failed:', '播放列表为空': 'Playlist is empty',
+  '复制画面到剪贴板\tCtrl+C': 'Copy frame to clipboard\tCtrl+C',
+  '已复制画面到剪贴板': 'Frame copied to clipboard', '没有正在播放的画面': 'No video frame is available',
+  '复制画面失败:': 'Copy frame failed:',
+  '完整路径': 'Full path', '文件大小': 'File size', '时长': 'Duration', '容器格式': 'Container',
+  '分辨率': 'Resolution', '帧率': 'Frame rate', '视频编码': 'Video codec', '视频码率': 'Video bitrate',
+  '音频参数': 'Audio parameters', '音频编码': 'Audio codec', '音频码率': 'Audio bitrate', '声道数': 'Channels', '采样率': 'Sample rate',
+  '音频格式': 'Audio format',
+  '音频输出': 'Audio output', '标题': 'Title', '艺术家': 'Artist', '专辑': 'Album', '声道': 'ch',
+  '播放控制': 'Playback controls', '播放 / 暂停': 'Play / Pause',
+  '后退 / 前进 5 秒': 'Seek back / forward 5 s', '后退 / 前进 60 秒': 'Seek back / forward 60 s',
+  '音量 -5 / +5': 'Volume -5 / +5', '静音': 'Mute', '逐帧前进 / 后退': 'Frame forward / back',
+  'A-B 循环（A 点 → B 点 → 清除）': 'A-B loop (set A → set B → clear)',
+  '下一个 / 上一个': 'Next / Previous', '同目录下一个 / 上一个视频': 'Next / previous video in the same folder',
+  '鼠标滚轮': 'Mouse wheel', '在画面上滚动调节音量': 'Scroll over the video to adjust volume',
+  '显示 / 隐藏 mpv 信息面板': 'Show / hide the mpv stats panel',
+  '文件与网络': 'File & network', '打开文件': 'Open file', '添加文件到播放列表': 'Add files to playlist',
+  '添加网络地址到播放列表': 'Add network URL to playlist', '拖放文件': 'Drag & drop files',
+  '播放媒体 / 挂载字幕或 XML 弹幕': 'Play media / attach subtitles or XML danmaku',
+  '画面与字幕': 'Video & subtitles', '切换全屏': 'Toggle fullscreen',
+  '退出全屏 / 关闭侧边面板': 'Exit fullscreen / close side panel', '截图当前画面': 'Take a screenshot',
+  '复制当前画面到剪贴板': 'Copy current frame to clipboard', '开关 B站 XML 弹幕': 'Toggle Bilibili XML danmaku',
+  '窗口与其它': 'Window & others', '打开设置': 'Open settings',
+  '显示 / 隐藏快捷键面板': 'Show / hide shortcuts', '退出播放器': 'Quit player',
+  '重新加载 input.conf': 'Reload input.conf'
 };
 
 const PREFIX_KEYS = Object.keys(EN).filter(k => /[:：（(]$/.test(k)).sort((a, b) => b.length - a.length);
@@ -308,6 +342,9 @@ window.i18n = {
   get language() { return current; },
   setLanguage,
   apply: applyI18n,
+  // 动态插入一批 DOM 后立即翻译，并丢弃本次翻译产生的 mutation 记录，
+  // 避免 MutationObserver 把刚翻译好的英文误记为“新的原文”（导致切回中文失效）。
+  applyNow: runApply,
   t: key => translateString(key)
 };
 window.t = key => translateString(key);
