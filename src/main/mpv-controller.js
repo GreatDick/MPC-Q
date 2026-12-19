@@ -96,6 +96,11 @@ class MpvController extends EventEmitter {
     if (this.proc) return;
     this._closing = false;
     this.mpvExe = options.mpvExe;
+    // 自定义配置目录时这些子目录可能还不存在，先确保创建，避免 mpv 写续播记录/截图失败。
+    for (const dir of [options.configDir, options.watchLaterDir, options.screenshotDir]) {
+      if (!dir) continue;
+      try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* 忽略 */ }
+    }
     this.ipcPath = `\\\\.\\pipe\\mpcq-mpv-${crypto.randomBytes(6).toString('hex')}`;
     const args = [
       `--wid=${options.wid}`,
@@ -121,8 +126,9 @@ class MpvController extends EventEmitter {
     // 让随 mpv 分发的脚本能定位到同目录的辅助程序（如 danmaku-unpack.exe）。
     const env = { ...process.env };
     if (options.mpvDir) env.MPCQ_MPV_DIR = options.mpvDir;
+    // stdout 不使用：若保留管道而不读取，mpv 输出较多时可能填满缓冲区被阻塞。
     this.proc = spawn(this.mpvExe, args, {
-      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env
+      windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env
     });
     this.proc.stderr.on('data', d => {
       const text = d.toString().trim();
@@ -133,9 +139,19 @@ class MpvController extends EventEmitter {
       this.ready = false;
       this.connected = false;
       this.socket = null;
+      this._rejectPending(new Error('mpv 进程已退出'));
       this.emit('exit', { code, signal, expected: this._closing });
     });
     this._connectWithRetry(60, 100);
+  }
+
+  /** 连接断开/进程退出时立即让所有等待中的 IPC 请求失败，避免调用方白等 10 秒超时。 */
+  _rejectPending(err) {
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    this.pending.clear();
   }
 
   _connectWithRetry(tries, delay) {
@@ -152,8 +168,12 @@ class MpvController extends EventEmitter {
       this.connected = true;
       client.on('data', chunk => this._onData(chunk));
       client.on('close', () => {
-        this.connected = false;
-        this.ready = false;
+        if (this.socket === client) {
+          this.connected = false;
+          this.ready = false;
+          this.socket = null;
+        }
+        this._rejectPending(new Error('mpv IPC 连接已关闭'));
       });
       client.on('error', err => this.emit('ipc-error', err));
       this.ready = true;
@@ -197,7 +217,6 @@ class MpvController extends EventEmitter {
     if (msg.event) {
       this.emit(msg.event, msg);
       if (msg.event === 'end-file') this.emit('file-ended', msg);
-      if (msg.event === 'file-loaded') this.emit('file-loaded', msg);
     }
   }
 
@@ -330,7 +349,10 @@ class MpvController extends EventEmitter {
   playlistNext() { return this.command('playlist-next', 'force'); }
   playlistPrev() { return this.command('playlist-prev', 'force'); }
   playlistRemove(index) { return this.command('playlist-remove', index); }
-  playlistMove(from, to) { return this.command('playlist-move', to, from); }
+  // mpv 语法：playlist-move <old_index> <new_index>（先旧位置再新位置）。
+  playlistMove(from, to) { return this.command('playlist-move', from, to); }
+  /** 在视频画面上显示 mpv 原生 OSD 文本（全屏/原生窗口可见时替代 HTML toast）。 */
+  showText(text, ms = 2200) { return this.command('show-text', String(text), Math.max(300, Number(ms) || 2200)); }
 
   getTrackList() { return this.getProperty('track-list'); }
   getMetadata() { return this.getProperty('media-title'); }

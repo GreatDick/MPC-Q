@@ -28,6 +28,12 @@ let lastNetworkAction = null; // 最近一次网络地址播放，供端到端�
 let loudnormApplied = false; // 响度归一化滤镜是否已挂到 mpv
 let updateInfo = null; // 最近一次检测到的更新信息
 let updateBusy = false; // 更新下载/解压是否进行中
+let lastContextMenuAt = 0; // 右键菜单去重时间戳（mpv 脚本与 Win32 轮询可能同时上报）
+let appliedSnapshot = null; // 上一次成功应用到 mpv 的设置快照，用于只应用发生变化的项
+
+// 字幕 / 弹幕文件的扩展名（拖入窗口或通过专用对话框加载）。
+const SUBTITLE_EXT_RE = /\.(srt|ass|ssa|vtt|sub|idx|sup|smi)$/i;
+const DANMAKU_EXT_RE = /\.xml$/i;
 
 const TOP_BAR = 44;
 const BOTTOM_BAR = 78;
@@ -51,13 +57,30 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    const files = argv.map(normalizeMediaSource).filter(Boolean);
-    if (files.length && mainWindow) {
-      openFiles(files);
+    // argv[0] 是第二个实例的可执行文件本身（开发模式下还有 '.'），必须排除，
+    // 否则会把 MPC-Q.exe 当作媒体文件塞进播放列表。
+    const files = extractMediaArgs(argv, true);
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
       mainWindow.focus();
+      if (files.length) openFiles(files);
+    } else if (files.length) {
+      initialFiles = initialFiles.concat(files);
     }
   });
+}
+
+/** 从命令行参数中提取媒体路径/URL，跳过可执行文件、应用目录与 -- 开关。 */
+function extractMediaArgs(argv, fromSecondInstance) {
+  const list = Array.isArray(argv) ? argv.slice(1) : [];
+  const appPath = path.resolve(app.getAppPath());
+  return list
+    .filter(a => typeof a === 'string' && !a.startsWith('--'))
+    .filter(a => a !== '.' && path.resolve(a) !== appPath)
+    .filter(a => !(fromSecondInstance && a === process.execPath))
+    .map(normalizeMediaSource)
+    .filter(Boolean);
 }
 
 function isMedia(arg) {
@@ -100,8 +123,9 @@ function safeWindowBounds(b) {
 }
 
 function createWindow() {
-  const saved = config.get('general');
-  const bounds = safeWindowBounds(saved.windowBounds);
+  const initialGeneral = config.get('general');
+  const initialInterface = config.get('interface');
+  const bounds = safeWindowBounds(initialGeneral.windowBounds);
   mainWindow = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
@@ -119,6 +143,10 @@ function createWindow() {
       webSecurity: false
     }
   });
+
+  if (initialInterface.alwaysOnTop) mainWindow.setAlwaysOnTop(true);
+  // 外链一律交给系统浏览器，禁止在应用内弹出新窗口。
+  hardenNavigation(mainWindow);
 
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
@@ -144,32 +172,49 @@ function createWindow() {
     if (config.get('general').rememberWindow && !mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
       config.save({ general: { windowBounds: safeWindowBounds(mainWindow.getBounds()) } });
     }
+    // 主窗口关闭时一并关闭子窗口（设置 / 网络地址）；否则它们会让应用残留在后台不退出。
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+    if (urlWindow && !urlWindow.isDestroyed()) urlWindow.close();
   });
   mainWindow.on('closed', () => { mainWindow = null; });
-
-  // 原生拖放文件由 renderer 通过 preload 传给主进程。
-  mainWindow.webContents.on('will-navigate', e => e.preventDefault());
 
   initMpv();
   buildMenu();
 }
 
+/** 禁止渲染进程导航/弹窗：外部链接交给系统默认浏览器，页面跳转一律拦截。 */
+function hardenNavigation(win) {
+  if (!win || !win.webContents) return;
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    } catch (e) { /* 忽略打开失败 */ }
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', e => e.preventDefault());
+}
+
+function isAlive(win) { return !!(win && !win.isDestroyed()); }
+
 /** 独立设置窗口：普通窗口（不置顶、不透明），原生下拉框/文件对话框与键盘输入完全可靠。 */
 function openSettingsWindow(section) {
-  if (settingsWindow && !settingsWindow.isDestroyed()) {
+  if (isAlive(settingsWindow)) {
     settingsWindow.show();
     settingsWindow.focus();
-    settingsWindow.webContents.send('settings:section', section);
+    if (section) settingsWindow.webContents.send('settings:section', section);
     return true;
   }
-  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
-  const width = 900;
-  const height = 660;
+  const parent = isAlive(mainWindow) ? mainWindow.getBounds() : null;
+  const work = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(900, work.width - 40);
+  const height = Math.min(660, work.height - 40);
+  const bx = parent ? Math.round(parent.x + (parent.width - width) / 2) : Math.round(work.x + (work.width - width) / 2);
+  const by = parent ? Math.round(parent.y + (parent.height - height) / 2) : Math.round(work.y + (work.height - height) / 2);
   settingsWindow = new BrowserWindow({
-    width: Math.min(width, screen.getPrimaryDisplay().workArea.width - 40),
-    height: Math.min(height, screen.getPrimaryDisplay().workArea.height - 40),
-    x: parent ? Math.max(0, Math.round(parent.x + (parent.width - width) / 2)) : undefined,
-    y: parent ? Math.max(0, Math.round(parent.y + (parent.height - height) / 2)) : undefined,
+    width,
+    height,
+    x: Math.min(Math.max(work.x, bx), work.x + work.width - width),
+    y: Math.min(Math.max(work.y, by), work.y + work.height - height),
     minWidth: 720,
     minHeight: 520,
     title: '设置 — MPC-Q',
@@ -185,6 +230,7 @@ function openSettingsWindow(section) {
       nodeIntegration: false
     }
   });
+  hardenNavigation(settingsWindow);
   settingsWindow.loadFile(path.join(__dirname, '..', 'renderer', 'settings.html'));
   settingsWindow.once('ready-to-show', () => {
     if (!settingsWindow || settingsWindow.isDestroyed()) return;
@@ -238,6 +284,7 @@ function openUrlWindow(append = false) {
     }
   });
   urlWindow.setMenuBarVisibility(false);
+  hardenNavigation(urlWindow);
   urlWindow.loadFile(page, { search: query });
   urlWindow.once('ready-to-show', () => {
     if (!urlWindow || urlWindow.isDestroyed()) return;
@@ -304,7 +351,8 @@ function initMpv() {
   }
   videoContainer = new VideoContainer(mainWindow.getNativeWindowHandle());
   // 原生视频子窗口的事件：右键交给 UI 弹菜单，拖放文件交给打开逻辑。
-  videoContainer.onContextMenu = pos => notifyUI('context-menu', pos);
+  // mpv 脚本桥接与 Win32 轮询可能对同一次右键各上报一次，这里统一去重，避免弹出两层菜单。
+  videoContainer.onContextMenu = pos => notifyContextMenu(pos);
   // 点击视频区后把焦点交还 Electron 顶层窗口，保证空格等快捷键始终可用。
   // 这是局部行为（仅发生在点击播放器自己窗口时），不安装任何系统级钩子。
   videoContainer.onFocusMain = () => {
@@ -331,14 +379,25 @@ function initMpv() {
   mpv = new MpvController();
   loudnormApplied = false;
   bindMpvEvents();
+  // vo 属于启动期选项（运行中不可切换），所以由启动参数传入；其余设置由 applySettingsToMpv 实时应用。
+  const settingsNow = config.get();
+  const startupArgs = [`--vo=${settingsNow.video.vo || 'gpu-next'}`, ...parseExtraArgs(config.get('advanced').extraArgs)];
   mpv.start({
     mpvExe: exe,
     mpvDir: path.dirname(exe),
     wid: videoContainer.getWidArg(),
     configDir: config.getMpvConfigDir(),
+    watchLaterDir: path.join(config.getMpvConfigDir(), 'watch_later'),
     screenshotDir: config.getScreenshotDir(),
-    extraArgs: parseExtraArgs(config.get('advanced').extraArgs)
+    extraArgs: startupArgs
   });
+}
+
+function notifyContextMenu(pos) {
+  const now = Date.now();
+  if (now - lastContextMenuAt < 250) return;
+  lastContextMenuAt = now;
+  notifyUI('context-menu', pos);
 }
 
 function parseExtraArgs(text) {
@@ -360,7 +419,9 @@ function bindMpvEvents() {
     'video-params', 'audio-params', 'estimated-frame-number', 'vid', 'aid', 'sid',
     'sub-text', 'hwdec-current', 'core-idle', 'loop-file', 'loop-playlist',
     'video-aspect-override', 'video-rotate', 'hwdec', 'audio-delay', 'sub-delay',
-    'secondary-sid'
+    'secondary-sid',
+    // 章节、A-B 循环、缓冲进度与帧率：供右键菜单、进度条与状态栏展示。
+    'chapters', 'chapter', 'ab-loop-a', 'ab-loop-b', 'demuxer-cache-time', 'container-fps'
   ];
   mpv.on('ready', () => {
     for (const prop of watched) {
@@ -371,7 +432,7 @@ function bindMpvEvents() {
     mpv.observe('user-data/mpcq/ctxmenu', value => {
       if (value === undefined || value === null || value === '') return;
       const pos = cursorScreenPos() || undefined;
-      notifyUI('context-menu', pos);
+      notifyContextMenu(pos);
     });
     // 播放区滚轮由桥接脚本经 mpv 原生输入处理，属性仅用于验收诊断。
     mpv.observe('user-data/mpcq/wheel', value => {
@@ -385,10 +446,10 @@ function bindMpvEvents() {
         notifyUI('mpv-fullscreen-blocked', null);
       }
     });
-    applySettingsToMpv();
+    applySettingsToMpv(null, true);
     // mpv 的视频输出子窗口在 ready 之后才创建，此时再挂接拖放/右键。
     setTimeout(() => { if (videoContainer) videoContainer.attachChildren(); }, 300);
-    if (initialFiles.length) openFiles(initialFiles);
+    if (initialFiles.length) { const pending = initialFiles; initialFiles = []; openFiles(pending); }
   });
   mpv.on('file-loaded', () => {
     if (videoContainer) videoContainer.attachChildren();
@@ -416,7 +477,10 @@ function bindMpvEvents() {
     });
   });
   mpv.on('file-ended', data => notifyUI('file-ended', data));
-  mpv.on('playlist', () => notifyUI('playlist-changed', null));
+  // playlist 事件只带事件本身，重新读取列表后把完整内容交给渲染层，避免界面拿到 null 或旧数据。
+  mpv.on('playlist', () => {
+    mpv.getProperty('playlist').then(pl => notifyUI('playlist-changed', Array.isArray(pl) ? pl : []));
+  });
   mpv.on('log', text => { if (isDev) console.log('[mpv]', text); });
   mpv.on('process-error', err => dialog.showErrorBox('mpv 启动失败', err.message));
   mpv.on('exit', ({ expected }) => {
@@ -432,7 +496,7 @@ function updateTitle() {
 }
 
 function notifyUI(type, data) {
-  if (mainWindow && mainWindow.webContents) {
+  if (isAlive(mainWindow) && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('mpv-event', type, data);
   }
 }
@@ -530,16 +594,28 @@ function launchUpdateHelper() {
   }
 }
 
-function applySettingsToMpv() {
+/**
+ * 把设置应用到 mpv。
+ * prev 为上一次已应用的设置快照：只有发生变化的项才会写入，避免「保存了任意设置」
+ * 就把用户当前手动调过的音量/倍速重置回默认值。prev 为 null（或 force）时全部应用。
+ */
+function applySettingsToMpv(prev, force) {
   if (!mpv || !mpv.ready) return;
   const s = config.get();
+  const p = prev || null;
+  const changed = (getter) => !p || force || getter(p) !== getter(s);
   const set = (k, v) => mpv.setProperty(k, v).catch(() => {});
-  set('volume', s.playback.defaultVolume);
-  set('volume-max', s.playback.maxVolume || 150);
-  set('speed', s.playback.speed);
-  // keep-open=yes 会在播完时跳到下一项；always 则停在当前文件。
-  // 这样「自动播放下一项」与「播放结束后保持画面」都真正生效。
-  set('keep-open', !s.playback.keepOpen ? 'no' : (s.playback.autoplayNext ? 'yes' : 'always'));
+
+  // 音量与倍速：仅启动或对应设置被修改时应用。
+  if (changed(x => x.playback.defaultVolume)) set('volume', s.playback.defaultVolume);
+  if (changed(x => x.playback.speed)) set('speed', s.playback.speed);
+  if (changed(x => x.playback.maxVolume)) set('volume-max', s.playback.maxVolume || 150);
+
+  // keep-open 语义：
+  // - 关闭「自动播放下一项」→ always：播完停在本文件，不自动跳下一项；
+  // - 开启「自动播放下一项」→ 保持画面用 yes（列表里还有下一项就接着播），否则 no（播完退出或继续下一项）。
+  const keepOpen = !s.playback.autoplayNext ? 'always' : (s.playback.keepOpen ? 'yes' : 'no');
+  set('keep-open', keepOpen);
   const loopMode = s.playback.loopMode || 'off';
   set('loop-file', loopMode === 'one' ? 'inf' : 'no');
   set('loop-playlist', loopMode === 'all' ? 'inf' : 'no');
@@ -547,7 +623,7 @@ function applySettingsToMpv() {
   // 会在片尾竞态写回位置，导致播完重开偶发续播而不是从头播放。
   set('save-position-on-quit', 'no');
   set('hwdec', s.video.hwdec);
-  set('vo', s.video.vo);
+  // vo 只能在启动时通过命令行参数指定（见 initMpv），运行中修改无效。
   set('keepaspect', s.video.keepaspect ? 'yes' : 'no');
   set('deinterlace', s.video.deinterlace ? 'yes' : 'no');
   set('screenshot-format', s.video.screenshotFormat);
@@ -558,7 +634,10 @@ function applySettingsToMpv() {
   set('sub-border-color', s.subtitle.borderColor);
   set('slang', s.subtitle.preferredLangs);
   set('sub-codepage', s.subtitle.encoding);
-  set('osc', s.interface.showOsc ? 'yes' : 'no');
+  if (changed(x => x.interface.showOsc)) {
+    const full = isAlive(mainWindow) && mainWindow.isFullScreen();
+    set('osc', full || s.interface.showOsc ? 'yes' : 'no');
+  }
   set('cursor-autohide', s.interface.cursorAutoHide ? 1000 : 'no');
   set('audio-device', s.audio.audioDevice || 'auto');
   const channels = { '2': 'stereo', '6': '5.1', '8': '7.1', auto: 'auto' };
@@ -575,6 +654,16 @@ function applySettingsToMpv() {
   set('tls-verify', n.tlsVerify !== false);
   // RTSP over TCP/UDP/HTTP：默认跟随 mpv 的 lavf 自动协商。
   set('rtsp-transport', n.rtspTransport || 'lavf');
+
+  applyWindowSettings(s);
+  appliedSnapshot = JSON.parse(JSON.stringify(s));
+}
+
+/** 应用只属于 Electron 外壳的窗口设置（置顶等）。 */
+function applyWindowSettings(s) {
+  if (!isAlive(mainWindow)) return;
+  const onTop = !!(s.interface && s.interface.alwaysOnTop);
+  if (mainWindow.isAlwaysOnTop() !== onTop) mainWindow.setAlwaysOnTop(onTop);
 }
 
 /** 打开文件选择框，返回用户选择的文件（双击空白处与菜单共用）。 */
@@ -619,27 +708,111 @@ function handleVideoDoubleClick() {
   });
 }
 
+/**
+ * 把拖入/传入的文件分成三类：可播放媒体（归一化后）、字幕文件、B站 XML 弹幕文件。
+ * 字幕与弹幕不走播放列表，而是挂到当前正在播放的文件上。
+ */
+function classifyInputs(files) {
+  const media = [];
+  const subtitles = [];
+  const xmls = [];
+  for (const raw of (Array.isArray(files) ? files : [])) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const value = raw.trim();
+    if (DANMAKU_EXT_RE.test(value) && fs.existsSync(value)) { xmls.push(value); continue; }
+    if (SUBTITLE_EXT_RE.test(value) && fs.existsSync(value)) { subtitles.push(value); continue; }
+    const n = normalizeMediaSource(value);
+    if (n && (URL_RE.test(n) || fs.existsSync(n))) media.push(n);
+  }
+  return { media, subtitles, xmls };
+}
+
+/** 给当前文件挂载外挂字幕（第一个直接选中显示，其余自动加载）。 */
+function addSubtitles(files) {
+  if (!mpv || !mpv.ready) return Promise.resolve(false);
+  return mpv.getProperty('path').then(p => {
+    if (!p || !String(p).trim()) {
+      notifyUI('toast', { text: '当前没有正在播放的文件，无法加载字幕' });
+      return false;
+    }
+    let chain = Promise.resolve();
+    files.forEach((file, i) => {
+      chain = chain.then(() => mpv.command('sub-add', file, i === 0 ? 'select' : 'auto').catch(() => {}));
+    });
+    return chain.then(() => {
+      notifyUI('toast', { text: `已加载字幕: ${path.basename(files[0])}` });
+      return true;
+    });
+  });
+}
+
+/** 让 danmaku_xml.lua 加载并显示 B站 XML 弹幕文件。 */
+function loadDanmakuFile(file) {
+  if (!mpv || !mpv.ready) return Promise.resolve(false);
+  return mpv.getProperty('path').then(p => {
+    if (!p || !String(p).trim()) {
+      notifyUI('toast', { text: '当前没有正在播放的文件，无法加载弹幕' });
+      return false;
+    }
+    return mpv.command('script-message-to', 'danmaku_xml', 'load', file)
+      .then(() => { notifyUI('toast', { text: `已加载弹幕: ${path.basename(file)}` }); return true; })
+      .catch(() => { notifyUI('toast', { text: '弹幕加载失败（未找到 danmaku_xml 脚本或文件无效）' }); return false; });
+  });
+}
+
 function openFiles(files) {
   // 同一个归一化入口覆盖 URL、裸域名、本地 .m3u8 播放列表与命令行参数。
-  const normalized = (files || []).map(normalizeMediaSource).filter(Boolean);
-  if (!mpv || !mpv.ready) { initialFiles = normalized; return; }
-  const list = normalized.filter(f => URL_RE.test(f) || fs.existsSync(f));
-  if (!list.length) return;
-  mpv.loadPlaylist(list, 'replace').then(() => mpv.playlist()).then(pl => {
+  const { media, subtitles, xmls } = classifyInputs(files);
+  if (!mpv || !mpv.ready) {
+    // mpv 尚未就绪：把媒体缓存为待打开列表（追加而不是覆盖，避免丢掉之前的参数）。
+    initialFiles = initialFiles.concat(media);
+    return;
+  }
+  if (!media.length) {
+    // 只拖入了字幕 / 弹幕：挂到当前播放的文件上。
+    if (subtitles.length) addSubtitles(subtitles);
+    if (xmls.length) loadDanmakuFile(xmls[0]);
+    return;
+  }
+  mpv.loadPlaylist(media, 'replace').then(() => mpv.playlist()).then(pl => {
     notifyUI('playlist-changed', pl);
-    // mpv 在 idle 状态下 loadfile ... append 只会入列表，不会自动开始播放。
-    // 必须显式 playlist-play-index 才会真正起播（实测 set pause=false 无效）。
-    return mpv.command('playlist-play-index', 0);
-  }).then(() => mpv.getProperty('eof-reached'))
-    .then(eof => eof ? mpv.rewindAfterEof() : mpv.setProperty('pause', false))
-    .catch(err => dialog.showErrorBox('打开失败', err.message));
+    // 实测 mpv 0.42：`loadfile <first> replace` 已经会清空旧列表并自动开始播放第一项。
+    // 之前这里再发 playlist-play-index 0 会把第一项重新加载一次（end-file→start-file→file-loaded），
+    // 造成重复提示、重复写最近列表和二次起播；现在只需要确保不处于暂停态即可。
+    return mpv.setProperty('pause', false);
+  }).catch(err => {
+    dialog.showErrorBox('打开失败', err && err.message ? err.message : String(err));
+  });
 }
 
 function appendFiles(files) {
   if (!mpv || !mpv.ready) return;
-  const list = (files || []).map(normalizeMediaSource).filter(Boolean);
-  if (!list.length) return;
-  mpv.loadPlaylist(list, 'append').then(() => mpv.playlist()).then(pl => notifyUI('playlist-changed', pl));
+  const { media, subtitles, xmls } = classifyInputs(files);
+  if (media.length) mpv.loadPlaylist(media, 'append').then(() => mpv.playlist()).then(pl => notifyUI('playlist-changed', pl));
+  if (subtitles.length) addSubtitles(subtitles);
+  if (xmls.length) loadDanmakuFile(xmls[0]);
+}
+
+function pickSubtitleFiles() {
+  return dialog.showOpenDialog(isAlive(mainWindow) ? mainWindow : undefined, {
+    title: '加载外部字幕',
+    filters: [
+      { name: '字幕文件', extensions: ['srt', 'ass', 'ssa', 'vtt', 'sub', 'idx', 'sup', 'smi'] },
+      { name: '所有文件', extensions: ['*'] }
+    ],
+    properties: ['openFile', 'multiSelections']
+  }).then(r => (r.canceled ? [] : r.filePaths));
+}
+
+function pickDanmakuFile() {
+  return dialog.showOpenDialog(isAlive(mainWindow) ? mainWindow : undefined, {
+    title: '加载 B站 XML 弹幕',
+    filters: [
+      { name: 'B站弹幕 XML', extensions: ['xml'] },
+      { name: '所有文件', extensions: ['*'] }
+    ],
+    properties: ['openFile']
+  }).then(r => (r.canceled ? [] : r.filePaths));
 }
 
 const SIBLING_VIDEO = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts|m2ts|vob|rmvb|rm|mts|m2v|f4v|ogv|divx|asf)$/i;
@@ -698,20 +871,41 @@ function stepPlaylist(direction) {
   });
 }
 
+/** 用户显式停止 / 清空播放列表：先记住当前播放点，再卸载当前项并清空列表。 */
+async function clearPlayback() {
+  // write-watch-later-config 必须在卸载文件之前调用，否则位置丢失。
+  stoppedByUser = true;
+  if (mpv && mpv.ready && config.get('playback').rememberPos) {
+    try { await mpv.savePosition(); } catch (e) { /* 无文件时忽略 */ }
+  }
+  currentFile = '';
+  updateTitle();
+  if (mpv && mpv.ready) {
+    // keep-open 下 playlist-clear 可能保留当前项，先显式移除当前项。
+    try { await mpv.command('playlist-remove', 'current'); } catch (e) { /* 忽略 */ }
+    try { await mpv.command('playlist-clear'); } catch (e) { /* 忽略 */ }
+  }
+  notifyUI('playlist-changed', []);
+  return true;
+}
+
 // ---------- IPC ----------
 function registerIpc() {
   ipcMain.handle('app:get-settings', () => config.get());
-  ipcMain.handle('app:set-settings', (_e, patch) => {
-    const saved = config.save(patch);
-    applySettingsToMpv();
+  const applySaved = () => {
+    const prev = appliedSnapshot;
+    applySettingsToMpv(prev);
     layoutVideo();
+  };
+  ipcMain.handle('app:set-settings', (_e, patch) => {
+    const saved = config.save(patch || {});
+    applySaved();
     notifyUI('settings-changed', saved);
     return saved;
   });
   ipcMain.handle('app:reset-settings', () => {
     const saved = config.reset();
-    applySettingsToMpv();
-    layoutVideo();
+    applySaved();
     notifyUI('settings-changed', saved);
     return saved;
   });
@@ -728,10 +922,21 @@ function registerIpc() {
       'screenshots': config.getScreenshotDir(),
       'data': config.dataDir
     };
-    const p = map[target] || target;
+    // 只允许打开约定好的几个目录，不接受渲染进程传入任意路径。
+    const p = map[target];
     if (p && fs.existsSync(p)) shell.openPath(p);
   });
   ipcMain.handle('app:open-file-dialog', () => pickMediaFiles());
+  ipcMain.handle('app:pick-subtitle', () => pickSubtitleFiles());
+  ipcMain.handle('app:pick-danmaku', () => pickDanmakuFile());
+  ipcMain.handle('app:add-subtitles', (_e, files) => {
+    const subs = (Array.isArray(files) ? files : []).filter(f => typeof f === 'string' && SUBTITLE_EXT_RE.test(f) && fs.existsSync(f));
+    return subs.length ? addSubtitles(subs) : false;
+  });
+  ipcMain.handle('app:load-danmaku', (_e, file) => {
+    return (typeof file === 'string' && DANMAKU_EXT_RE.test(file) && fs.existsSync(file)) ? loadDanmakuFile(file) : false;
+  });
+  ipcMain.handle('app:clear-playlist', () => clearPlayback());
   ipcMain.handle('app:open-url-window', (_e, append) => openUrlWindow(!!append));
   ipcMain.handle('app:close-url-window', () => closeUrlWindow());
   ipcMain.handle('app:recent-urls', () => recentUrls());
@@ -744,22 +949,7 @@ function registerIpc() {
     if (append) appendFiles([url]); else openFiles([url]);
     return { ok: true, url };
   });
-  ipcMain.handle('app:signal-stop', async () => {
-    // 用户显式停止：先记住当前播放点，再清空播放列表。
-    // write-watch-later-config 必须在卸载文件之前调用，否则位置丢失。
-    stoppedByUser = true;
-    if (mpv && mpv.ready && config.get('playback').rememberPos) {
-      try { await mpv.savePosition(); } catch (e) { /* 无文件时忽略 */ }
-    }
-    currentFile = '';
-    updateTitle();
-    if (mpv && mpv.ready) {
-      // keep-open 下 playlist-clear 可能保留当前项，先显式移除当前项。
-      try { await mpv.command('playlist-remove', 'current'); } catch (e) { /* 忽略 */ }
-      try { await mpv.command('playlist-clear'); } catch (e) { /* 忽略 */ }
-    }
-    return true;
-  });
+  ipcMain.handle('app:signal-stop', () => clearPlayback());
   ipcMain.handle('app:simulate-wheel', (_e, delta) => {
     if (!videoContainer) return false;
     return videoContainer.simulateWheel(Number(delta) || 120);
@@ -777,7 +967,7 @@ function registerIpc() {
   });
   ipcMain.handle('app:playlist-step', (_e, direction) => stepPlaylist(Number(direction) || 0));
   ipcMain.handle('app:choose-directory', async (_e, title) => {
-    const res = await dialog.showOpenDialog(mainWindow, {
+    const res = await dialog.showOpenDialog(isAlive(mainWindow) ? mainWindow : undefined, {
       title: title || '选择目录', properties: ['openDirectory', 'createDirectory']
     });
     return res.canceled ? '' : res.filePaths[0];
@@ -792,12 +982,20 @@ function registerIpc() {
   });
   ipcMain.handle('app:get-props', async (_e, names) => {
     const out = {};
-    if (!mpv || !mpv.ready) return out;
+    if (!mpv || !mpv.ready || !Array.isArray(names)) return out;
     await Promise.all(names.map(async n => { out[n] = await mpv.getProperty(n); }));
     return out;
   });
-  ipcMain.handle('app:reload-config', () => {
-    if (mpv && mpv.ready) mpv.reloadConfig();
+  ipcMain.handle('app:reload-config', async () => {
+    if (mpv && mpv.ready) {
+      try { await mpv.reloadConfig(); } catch (e) { /* 忽略 */ }
+      // 用户手动改了 mpv.conf：重新写入一次目录与插件，再按当前设置强制重放全部运行时选项。
+      try { config.ensureStructure(); } catch (e) { /* 忽略 */ }
+      applySettingsToMpv(null, true);
+      const s = config.get();
+      // 强制同步一次完整设置给界面（界面可能还不知道目录/插件的变化）。
+      notifyUI('settings-changed', s);
+    }
     return true;
   });
   ipcMain.handle('app:window', (_e, action) => {
@@ -813,10 +1011,10 @@ function registerIpc() {
     if (visible) videoContainer.show(); else videoContainer.hide();
   });
   ipcMain.handle('app:show-context-menu', (_e, spec) => {
-    if (!mainWindow || !spec || !Array.isArray(spec.items)) return false;
+    if (!isAlive(mainWindow) || !spec || !Array.isArray(spec.items)) return false;
     const build = items => items.map(item => {
       if (item.type === 'separator') return { type: 'separator' };
-      const click = () => mainWindow.webContents.send('context-action', item.id);
+      const click = () => { if (isAlive(mainWindow)) mainWindow.webContents.send('context-action', item.id); };
       if (item.type === 'submenu') {
         return { label: item.label, enabled: item.enabled !== false, submenu: build(item.items || []) };
       }
@@ -861,7 +1059,11 @@ function registerIpc() {
     mainFullscreen: mainWindow ? mainWindow.isFullScreen() : null,
     stoppedByUser,
     eofReached: mpv ? mpv.eofReached : null,
-    videoRect
+    videoRect,
+    videoVisible: videoContainer ? videoContainer.isVisible() : null,
+    mainAlwaysOnTop: isAlive(mainWindow) ? mainWindow.isAlwaysOnTop() : null,
+    currentFile,
+    recentFiles: config.getRecentFiles()
   }));
   ipcMain.handle('app:get-parent-hwnd', () => videoContainer ? videoContainer.parent.toString(10) : null);
   ipcMain.handle('app:simulate-drop', (_e, paths) => {
@@ -914,17 +1116,17 @@ function registerIpc() {
   // 面板全部改在主窗口内渲染，不再有置顶浮层窗口。
   ipcMain.handle('app:overlay-show', (_e, kind, payload) => {
     if (kind === 'settings') return openSettingsWindow(payload && payload.section);
-    if (!mainWindow || !mainWindow.webContents) return false;
+    if (!isAlive(mainWindow)) return false;
     mainWindow.webContents.send('overlay:show', kind, payload);
     return true;
   });
   ipcMain.handle('app:overlay-hide', () => {
-    if (!mainWindow || !mainWindow.webContents) return false;
+    if (!isAlive(mainWindow)) return false;
     mainWindow.webContents.send('overlay:hide');
     return true;
   });
   ipcMain.handle('app:overlay-action', (_e, id, payload) => {
-    if (!mainWindow || !mainWindow.webContents) return false;
+    if (!isAlive(mainWindow)) return false;
     mainWindow.webContents.send('overlay-action', id, payload);
     return true;
   });
@@ -947,33 +1149,40 @@ function registerIpc() {
   ipcMain.handle('app:update-download-url', () => 'https://github.com/GreatDick/MPC-Q/releases/latest');
 }
 
+/**
+ * 无边框窗口不显示菜单栏，这里只保留一个「仅菜单」模板用于 macOS 等场景。
+ * 注意：不注册任何 accelerator —— Electron 的应用级菜单快捷键会作用到所有窗口
+ * （包括设置窗口的输入框），与渲染层快捷键重复触发（如 Space / S / F / N / P / Ctrl+O）。
+ * 所有快捷键统一由主窗口渲染层的 keydown 处理。
+ */
 function buildMenu() {
+  const send = action => () => { if (isAlive(mainWindow)) mainWindow.webContents.send('menu-action', action); };
   const template = [
     {
       label: '文件',
       submenu: [
-        { label: '打开文件…', accelerator: 'Ctrl+O', click: () => mainWindow.webContents.send('menu-action', 'open') },
-        { label: '打开网络地址…', accelerator: 'Ctrl+U', click: () => mainWindow.webContents.send('menu-action', 'open-url') },
-        { label: '添加到播放列表…', accelerator: 'Ctrl+Shift+O', click: () => mainWindow.webContents.send('menu-action', 'open-folder') },
+        { label: '打开文件…', click: send('open') },
+        { label: '打开网络地址…', click: send('open-url') },
+        { label: '添加到播放列表…', click: send('open-folder') },
         { type: 'separator' },
-        { label: '退出', accelerator: 'Ctrl+Q', click: () => app.quit() }
+        { label: '退出', click: () => app.quit() }
       ]
     },
     {
       label: '播放',
       submenu: [
-        { label: '播放/暂停', accelerator: 'Space', click: () => mainWindow.webContents.send('menu-action', 'toggle-pause') },
-        { label: '下一个', accelerator: 'N', click: () => mainWindow.webContents.send('menu-action', 'next') },
-        { label: '上一个', accelerator: 'P', click: () => mainWindow.webContents.send('menu-action', 'prev') },
+        { label: '播放/暂停', click: send('toggle-pause') },
+        { label: '下一个', click: send('next') },
+        { label: '上一个', click: send('prev') },
         { type: 'separator' },
-        { label: '全屏', accelerator: 'F', click: () => mainWindow.webContents.send('menu-action', 'fullscreen') },
-        { label: '截图', accelerator: 'S', click: () => mainWindow.webContents.send('menu-action', 'screenshot') }
+        { label: '全屏', click: send('fullscreen') },
+        { label: '截图', click: send('screenshot') }
       ]
     },
     {
       label: '设置',
       submenu: [
-        { label: '偏好设置…', accelerator: 'Ctrl+,', click: () => mainWindow.webContents.send('menu-action', 'settings') },
+        { label: '偏好设置…', click: send('settings') },
         { label: '打开 mpv 配置目录', click: () => shell.openPath(config.getMpvConfigDir()) }
       ]
     },
@@ -981,7 +1190,7 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         { label: 'mpv 官方文档', click: () => shell.openExternal('https://mpv.io/manual/master/') },
-        { label: '关于 MPC-Q', click: () => mainWindow.webContents.send('menu-action', 'about') }
+        { label: '关于 MPC-Q', click: send('about') }
       ]
     }
   ];
@@ -990,7 +1199,7 @@ function buildMenu() {
 
 app.whenReady().then(() => {
   config = new ConfigManager();
-  initialFiles = process.argv.slice(1).filter(a => !a.startsWith('--')).map(normalizeMediaSource).filter(Boolean);
+  initialFiles = extractMediaArgs(process.argv, false);
   registerIpc();
   createWindow();
 

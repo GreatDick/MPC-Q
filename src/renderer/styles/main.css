@@ -454,3 +454,34 @@ body.main-host #settings-overlay { display: none !important; }
 .update-hist-row .hist-detail { color: var(--fg-dim); }
 .update-hist-row time { color: var(--fg-faint); margin-left: auto; font-size: 11px; }
 .update-hist-empty { color: var(--fg-faint); font-size: 12px; padding: 4px 0; }
+
+/* ---------- 音频视图 / A-B 标记 / 缓冲进度 / 列表排序 / 更新条位置 ---------- */
+#app { position: relative; }
+.audio-view {
+  position: absolute; inset: 0; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  background: radial-gradient(ellipse at 50% 38%, rgba(124,108,255,.18), transparent 62%), #0b0b10;
+}
+.audio-disc {
+  width: 96px; height: 96px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--accent); margin-bottom: 8px;
+  background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.16), rgba(255,255,255,.03));
+  box-shadow: 0 0 0 1px var(--border), 0 18px 40px rgba(0,0,0,.5);
+  animation: audio-pulse 3.2s ease-in-out infinite;
+}
+@keyframes audio-pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.035); } }
+.audio-kicker { font-size: 11px; letter-spacing: 2px; color: var(--fg-faint); }
+.audio-title { max-width: 72%; text-align: center; font-size: 18px; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audio-meta { min-height: 16px; max-width: 72%; text-align: center; font-size: 12px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#video-area.audio-mode .center-hint { display: none; }
+.ab-mark { position: absolute; top: 3px; width: 2px; height: 12px; margin-left: -1px; background: #ffb84d; border-radius: 1px; pointer-events: none; z-index: 3; box-shadow: 0 0 6px rgba(255,184,77,.8); }
+.ab-mark.b { background: #4dd2ff; box-shadow: 0 0 6px rgba(77,210,255,.8); }
+.buffered { background: rgba(255,255,255,.16); }
+#statusbar .status-chapter { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); }
+#playlist-items li .mv { opacity: 0; color: var(--fg-faint); font-size: 11px; padding: 0 2px; }
+#playlist-items li:hover .mv { opacity: .8; }
+#playlist-items li .mv:hover { color: var(--accent); opacity: 1; }
+#playlist-items li .minus:hover { color: #ff6b6b; opacity: 1; }
+.panel-empty { padding: 14px 10px; color: var(--fg-faint); font-size: 12px; }
+/* 更新提示条位于标题栏层（#app 顶层），避免播放时被 mpv 原生视频窗口遮挡 */
+.update-banner { position: absolute; top: 6px; right: 132px; z-index: 80; padding: 5px 9px; gap: 8px; -webkit-app-region: no-drag; }

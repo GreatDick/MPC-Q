@@ -64,7 +64,8 @@ const DEFAULT_SETTINGS = {
     accent: '#7C6CFF',
     showOsc: false,
     cursorAutoHide: true,
-    showStatusBar: true
+    showStatusBar: true,
+    alwaysOnTop: false
   },
   network: {
     userAgent: '',        // 留空使用 mpv 默认 libmpv
@@ -119,10 +120,12 @@ RIGHT seek 5
 LEFT seek -5
 UP seek 60
 DOWN seek -60
-q quit
-# 全屏由播放器外壳统一处理：mpv 自行 cycle fullscreen 会脱离 --wid 子窗口，
-# 变成覆盖整个屏幕的顶层窗口，导致界面全部失控。请按 F / F11 全屏。
+# 退出播放器请用 Q / Ctrl+Q 或关闭窗口（由播放器外壳统一保存进度后退出）；
+# 不要在这里绑定 quit，否则 mpv 单独退出会让播放器失去画面与声音。
 m cycle mute
+
+# A-B 循环：第一次设为 A 点，第二次设为 B 点，第三次清除
+l ab-loop
 
 # 音量
 9 add volume -5
@@ -335,9 +338,12 @@ class ConfigManager {
 
   toggleScript(file) {
     const dir = path.join(this.getMpvConfigDir(), 'scripts');
-    const current = path.join(dir, file);
-    const disabled = /\.disabled$/i.test(file);
-    const target = path.join(dir, disabled ? file.replace(/\.disabled$/i, '') : file + '.disabled');
+    // 只允许操作 scripts/ 目录下的 .lua/.js（含 .disabled）文件，不接受路径分隔符或其它文件名。
+    const name = path.basename(String(file || ''));
+    if (!/^[^\\/]+\.(lua|js)(\.disabled)?$/i.test(name)) return this.listScripts();
+    const current = path.join(dir, name);
+    const disabled = /\.disabled$/i.test(name);
+    const target = path.join(dir, disabled ? name.replace(/\.disabled$/i, '') : name + '.disabled');
     if (fs.existsSync(current)) fs.renameSync(current, target);
     return this.listScripts();
   }

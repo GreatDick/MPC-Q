@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld('mpcq', {
 
   // 文件
   openFileDialog: () => ipcRenderer.invoke('app:open-file-dialog'),
+  openSubtitleDialog: () => ipcRenderer.invoke('app:pick-subtitle'),
+  openDanmakuDialog: () => ipcRenderer.invoke('app:pick-danmaku'),
+  addSubtitles: files => ipcRenderer.invoke('app:add-subtitles', files),
+  loadDanmaku: file => ipcRenderer.invoke('app:load-danmaku', file),
+  clearPlaylist: () => ipcRenderer.invoke('app:clear-playlist'),
   chooseDirectory: (title) => ipcRenderer.invoke('app:choose-directory', title),
   openFiles: (files, append) => ipcRenderer.invoke('app:open-files', files, append),
   openUrlDialog: (append) => ipcRenderer.invoke('app:open-url-window', append),

@@ -55,9 +55,15 @@ function buildHelper(arch) {
 // electron-builder 内部清理旧目录会触发 WorkBuddy 的批量删除护栏，
 // 这里先用 shell rm 清掉（仅针对构建产物目录）。
 function cleanBuildDir(dir) {
-  if (fs.existsSync(dir)) {
-    execFileSync('rm', ['-rf', dir], { cwd: ROOT, stdio: 'ignore', shell: true });
+  if (!fs.existsSync(dir)) return;
+  // 优先用 Node 自带的 rmSync（不依赖 PATH 里有 Unix rm；部分 Windows 环境没有 Git 的 usr/bin）。
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  } catch (e) {
+    // 回退：环境提供 shell rm 时再试一次。
+    try { execFileSync('rm', ['-rf', dir], { cwd: ROOT, stdio: 'ignore', shell: true }); } catch (e2) {}
   }
+  if (fs.existsSync(dir)) throw new Error(`无法清理旧构建目录: ${dir}`);
 }
 
 function main() {

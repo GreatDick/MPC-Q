@@ -6,10 +6,16 @@
   // 真实语言切换：读取配置里的界面语言，并接收设置窗口的即时预览通知。
   api.getSettings().then(s => window.i18n.setLanguage(s.general.language || 'zh-CN', false)).catch(() => {});
   api.onLanguageChanged(lang => window.i18n.setLanguage(lang, false));
-  // 设置面板在独立浮层窗口中实例化；主窗口仅保留 api 入口。
 
   // 初始隐藏视频子窗口，显示欢迎提示；载入文件后自动显示。
   api.videoVisibility(false);
+
+  // 最近播放列表（供右键菜单「最近播放」子菜单使用）。
+  let recentFiles = [];
+  function refreshRecent() {
+    api.getRecentFiles().then(list => { recentFiles = Array.isArray(list) ? list : []; }).catch(() => {});
+  }
+  refreshRecent();
 
   // ---------- 播放区右键菜单的动作辅助 ----------
   function toast(text) { player.showToast(text); }
@@ -18,45 +24,37 @@
     document.getElementById('statusbar').style.display = visible ? '' : 'none';
     reportVideoRect();
   }
-  let playlistOpen = false;
+  // 面板开关状态以 DOM 为准：面板上的 ✕ 按钮或 Esc 关闭后，这里立即保持一致。
+  function isPlaylistOpen() {
+    const panel = document.getElementById('playlist-panel');
+    return !!(panel && !panel.classList.contains('hidden') && document.body.classList.contains('side-panel-open'));
+  }
   function togglePlaylist() {
-    playlistOpen = !playlistOpen;
-    if (playlistOpen) api.overlayShow('playlist', player.state.playlist);
-    else api.overlayHide();
+    if (isPlaylistOpen()) api.overlayHide();
+    else api.overlayShow('playlist', player.state.playlist);
   }
-  function clearPlaylist() {
-    api.mpv('playlist-clear', []);
-    api.overlayShow('playlist', []);
-    document.getElementById('center-hint').classList.remove('dim');
-  }
+  function clearPlaylist() { player.clearPlaylist(); }
   const settingsProxy = { open: section => api.settingsOpen(section) };
   const openUrlDialog = append => api.openUrlDialog(!!append);
   const contextMenu = new ContextMenu(api, player, {
     openDialog, showAbout, settings: settingsProxy, setStatusBar, togglePlaylist, clearPlaylist,
-    openUrlDialog, toast, player, stop: () => player.stop()
+    openUrlDialog, toast, player, stop: () => player.stop(), getRecent: () => recentFiles
   });
 
   // ---------- 播放列表 ----------
-  const plItems = document.getElementById('playlist-items');
   document.getElementById('btn-playlist').addEventListener('click', togglePlaylist);
   document.getElementById('btn-settings').addEventListener('click', () => api.settingsOpen());
 
+  // 列表项的渲染与交互统一由 panels.js 负责（面板打开时），这里只更新数量并在面板打开时转发新列表。
   player.onPlaylistChange = (list) => {
     if (!Array.isArray(list)) return;
     document.getElementById('playlist-count').textContent = String(list.length);
-    plItems.innerHTML = list.map((item, i) => {
-      const name = item.filename || (item.name || '').split(/[\\/]/).pop() || `项目 ${i + 1}`;
-      const isCurrent = item.playing || item.current;
-      return `<li data-index="${i}" class="${isCurrent ? 'current' : ''}">
-        <span class="idx">${String(i + 1).padStart(2, '0')}</span>
-        <span class="name" title="${escapeAttr(name)}">${escapeHtml(name)}</span>
-        <span class="minus" data-remove="${i}">✕</span>
-      </li>`;
-    }).join('');
-    if (playlistOpen) api.overlayShow('playlist', list);
+    // 统一由 panels.js 渲染列表项：面板已打开时原地刷新（不闪烁、不改变布局），未打开时只更新隐藏的列表内容。
+    if (window.__mpcqPanels) window.__mpcqPanels.updatePlaylist(list);
   };
+  player.onFileLoaded = () => { refreshRecent(); };
 
-  // ---------- 轨道菜单（独立浮层窗口渲染，视频始终保持可见）----------
+  // ---------- 轨道菜单（主窗口右侧面板渲染）----------
   function showTrackMenu(kind, anchorBtn) {
     const r = anchorBtn.getBoundingClientRect();
     api.overlayShow('track', {
@@ -87,9 +85,15 @@
   document.getElementById('btn-fullscreen').addEventListener('click', () => player.fullscreen());
   document.getElementById('btn-screenshot').addEventListener('click', () => player.screenshot());
 
-  // ---------- 关于（在独立浮层窗口显示）----------
+  // ---------- 关于 ----------
   async function showAbout() {
-    api.overlayShow('about', await api.version());
+    const v = await api.version();
+    let mpvVersion = '';
+    try {
+      const props = await api.getProps(['mpv-version']);
+      mpvVersion = typeof props['mpv-version'] === 'string' ? props['mpv-version'] : '';
+    } catch (e) { /* 忽略 */ }
+    api.overlayShow('about', { ...v, mpvVersion });
   }
 
   // ---------- 菜单动作 ----------
@@ -107,7 +111,7 @@
     if (action === 'about') showAbout();
   });
 
-  // ---------- 独立浮层窗口回传的操作 ----------
+  // ---------- 面板 / 浮层回传的操作 ----------
   api.onOverlayAction((id, payload) => {
     if (id === 'toast') { player.showToast(payload && payload.text ? payload.text : payload); return; }
     if (id === 'track-select' && payload) {
@@ -119,15 +123,18 @@
       return;
     }
     if (id === 'playlist-remove') { api.mpv('playlist-remove', [payload]); return; }
+    if (id === 'playlist-move' && payload) {
+      api.mpv('playlist-move', [payload.from, payload.to]).then(() => player.refreshPlaylist());
+      return;
+    }
     if (id === 'playlist-add') { openDialog(true); return; }
     if (id === 'playlist-add-url') { openUrlDialog(true); return; }
     if (id === 'playlist-clear') { clearPlaylist(); return; }
   });
 
   // ---------- 键盘：常用键直接走 IPC 命令，其余按 mpv 原生 keypress 转发 ----------
-  // 实测 mpv 0.42 通过 IPC 的 `keypress` 命令不会触发 input.conf 的绑定，
-  // 导致空格等按键完全失效。这里对常用键直接发 mpv 原生命令；
-  // 用户自定义的其它按键仍走 keypress，保留 input.conf 扩展能力。
+  // 实测 mpv 0.42 通过 IPC 的 `keypress` 命令会正常触发 input.conf 绑定与内置默认绑定；
+  // 常用键直接发 mpv 原生命令，避免受用户 input.conf 改动影响；其余按键走 keypress，保留 mpv 扩展能力。
   const DIRECT_KEYS = {
     'SPACE': ['cycle', 'pause'],
     'RIGHT': ['seek', '5', 'relative', 'exact'],
@@ -142,7 +149,9 @@
     's': ['screenshot', 'video'],
     'S': ['screenshot', 'video'],
     '.': ['frame-step'],
-    'Shift+,': ['frame-back-step'],
+    // 兼容不同键盘布局：`,` 与 Shift+, 产生的 `<` 都映射为逐帧后退（原 'Shift+,' 在多数布局下永远匹配不到）。
+    ',': ['frame-back-step'],
+    '<': ['frame-back-step'],
     'Shift+I': ['load-input-conf'],
     // Tab 显示 mpv 原生 stats（视频信息、解码器、帧率等），不再使用默认焦点切换。
     'TAB': ['script-binding', 'stats/display-stats-toggle']
@@ -174,7 +183,7 @@
     if (e.ctrlKey && !e.shiftKey && (e.key === 'u' || e.key === 'U')) { e.preventDefault(); openUrlDialog(false); return; }
     if (e.ctrlKey && e.shiftKey && (e.key === 'u' || e.key === 'U')) { e.preventDefault(); openUrlDialog(true); return; }
     if (e.ctrlKey && e.key === ',') { e.preventDefault(); api.settingsOpen(); return; }
-    if (e.ctrlKey && e.key === 'q') { e.preventDefault(); api.windowAction('close'); return; }
+    if (e.ctrlKey && (e.key === 'q' || e.key === 'Q')) { e.preventDefault(); api.windowAction('close'); return; }
     if (e.ctrlKey && (e.key === 'd' || e.key === 'D')) {
       e.preventDefault();
       api.mpv('script-message-to', ['danmaku_xml', 'toggle']);
@@ -184,11 +193,16 @@
     if (e.key === 'F' || e.key === 'f') { e.preventDefault(); player.fullscreen(); return; }
     if (e.key === 'F11') { e.preventDefault(); player.fullscreen(); return; }
 
+    // 普通 Q：退出整个播放器（先保存进度）。
+    // 不能转发给 mpv / 命中 input.conf 的 quit：那会让 mpv 单独退出，界面失去画面与声音。
+    const plainKey = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+    if (plainKey && (e.key === 'q' || e.key === 'Q')) { e.preventDefault(); api.windowAction('close'); return; }
+
     // Enter/N 下一项、Backspace/P 上一项，均走同目录感知的导航而不是裸 playlist-next。
     // 右键菜单标注了 P/N，必须真正绑定，否则就是假快捷键；带修饰键时让位给系统组合键。
-    const plainKey = !e.ctrlKey && !e.altKey && !e.metaKey;
-    if (e.key === 'Enter' || (plainKey && (e.key === 'n' || e.key === 'N'))) { e.preventDefault(); api.playlistStep(1); return; }
-    if (e.key === 'Backspace' || (plainKey && (e.key === 'p' || e.key === 'P'))) { e.preventDefault(); api.playlistStep(-1); return; }
+    const navKey = !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (e.key === 'Enter' || (navKey && (e.key === 'n' || e.key === 'N'))) { e.preventDefault(); api.playlistStep(1); return; }
+    if (e.key === 'Backspace' || (navKey && (e.key === 'p' || e.key === 'P'))) { e.preventDefault(); api.playlistStep(-1); return; }
 
     const key = mpvKey(e);
     // Tab 必须阻止浏览器默认焦点遍历，否则按下后会跳到下一个控件并打断信息面板。
@@ -227,43 +241,33 @@
   // mpv 是独立进程，它的视频子窗口会盖住 video-area，HTML 收不到 drop。
   // 关键：拖拽进入窗口时先隐藏 mpv 视频窗口，让 HTML 层暴露出来接收文件；
   // 放下/离开后再恢复。这样从资源管理器拖来的文件由 Chromium 的 drop 事件拿到真实路径。
+  // 提示层使用专用的 drop-hint / drop-hint-hide 事件，不会像旧的 overlayHide 那样顺带关掉播放列表/轨道面板。
   let dragDepth = 0;
   let lastDrop = 0;
-  let videoHiddenForDrag = false;
-  function hideVideoForDrag() {
-    if (videoHiddenForDrag) return;
-    videoHiddenForDrag = true;
-    api.videoVisibility(false);
-  }
-  function restoreVideoAfterDrag() {
-    if (!videoHiddenForDrag) return;
-    videoHiddenForDrag = false;
-    api.videoVisibility(!!player.state['media-title']);
-  }
   window.addEventListener('dragenter', e => {
     e.preventDefault();
     dragDepth++;
-    hideVideoForDrag();
+    player.setDragHidden(true);
     api.overlayShow('drop-hint');
   });
   window.addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; });
   window.addEventListener('dragleave', e => {
     e.preventDefault();
     dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) { api.overlayHide(); restoreVideoAfterDrag(); }
+    if (dragDepth === 0) { api.overlayShow('drop-hint-hide'); player.setDragHidden(false); }
   });
   window.addEventListener('drop', e => {
     e.preventDefault();
     dragDepth = 0;
-    api.overlayHide();
+    api.overlayShow('drop-hint-hide');
     const files = Array.from(e.dataTransfer.files || [])
       .map(f => f.path || api.getPathForFile(f))
       .filter(Boolean);
-    restoreVideoAfterDrag();
+    player.setDragHidden(false);
     if (files.length && Date.now() - lastDrop > 300) {
       lastDrop = Date.now();
+      // 主进程会区分媒体 / 字幕 / XML 弹幕：只有媒体才进入播放列表，其余挂到当前文件上。
       api.openFiles(files, false);
-      document.getElementById('center-hint').classList.add('dim');
     }
   });
 
@@ -304,15 +308,15 @@
 
   // ---------- 初始化 ----------
   api.getSettings().then(s => {
-    document.documentElement.style.setProperty('--accent', s.interface.accent || '#7c6cff');
-    if (s.interface.showStatusBar) document.getElementById('statusbar').style.display = '';
-    else document.getElementById('statusbar').style.display = 'none';
-    player.state.autoplayNext = !!s.playback.autoplayNext;
-  });
+    player.applySettings(s);
+  }).catch(() => {});
   api.getProps(['volume', 'pause', 'duration', 'time-pos', 'playlist', 'track-list',
     'speed', 'mute', 'media-title', 'aid', 'sid', 'fullscreen', 'hwdec-current',
-    'loop-file', 'loop-playlist', 'video-aspect-override', 'video-rotate']).then(props => {
+    'loop-file', 'loop-playlist', 'video-aspect-override', 'video-rotate',
+    'chapters', 'chapter', 'ab-loop-a', 'ab-loop-b', 'demuxer-cache-time', 'container-fps',
+    'metadata', 'volume-max', 'secondary-sid']).then(props => {
     Object.assign(player.state, props);
+    if (typeof props.pause === 'boolean') player.state.pause = props.pause;
     player.render();
     if (Array.isArray(props.playlist)) player.onPlaylistChange(props.playlist);
   });

@@ -273,8 +273,10 @@ class VideoContainer {
     this._resizeChildren(rect.width, rect.height);
   }
 
-  show() { if (this.hwnd) ShowWindow(this.hwnd, SW_SHOW); }
-  hide() { if (this.hwnd) ShowWindow(this.hwnd, SW_HIDE); }
+  // SW_SHOWNA(8)：以不激活方式显示，显示/恢复视频窗口时不会抢走键盘焦点。
+  show() { if (this.hwnd) { ShowWindow(this.hwnd, 8); this.visible = true; } }
+  hide() { if (this.hwnd) { ShowWindow(this.hwnd, SW_HIDE); this.visible = false; } }
+  isVisible() { return !!this.visible; }
   focus() { if (this.hwnd) SetFocus(this.hwnd); }
 
   /**

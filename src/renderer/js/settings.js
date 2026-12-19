@@ -106,6 +106,7 @@ const SECTIONS = {
         rows: [
           { key: 'interface.accent', label: '主题强调色', type: 'color' },
           { key: 'interface.showOsc', label: '窗口模式显示 mpv 原生 OSC', type: 'toggle', desc: '关闭时使用播放器自带控制栏；全屏时始终启用原生 OSC' },
+          { key: 'interface.alwaysOnTop', label: '窗口置顶', type: 'toggle', desc: '总是显示在其他窗口之上' },
           { key: 'interface.cursorAutoHide', label: '播放时自动隐藏鼠标', type: 'toggle' },
           { key: 'interface.showStatusBar', label: '显示底部状态栏', type: 'toggle' }
         ]
@@ -138,12 +139,18 @@ const SECTIONS = {
   }
 };
 
+// 「插件与配置」「关于」不在 SECTIONS 的通用行渲染里，但同样是合法页面。
+const EXTRA_SECTIONS = ['advanced', 'about'];
+function isValidSection(name) { return !!name && (Object.prototype.hasOwnProperty.call(SECTIONS, name) || EXTRA_SECTIONS.includes(name)); }
+
 class SettingsPanel {
   constructor(api, player) {
     this.api = api;
     this.player = player;
     this.settings = null;
     this.current = 'general';
+    // 高级页的未保存草稿：切到其它页或触发部分重渲染时也不丢编辑内容，点保存时统一落盘。
+    this.advDraft = null;
     this.overlay = document.getElementById('settings-overlay');
     this.body = document.getElementById('settings-body');
     this.bind();
@@ -157,26 +164,38 @@ class SettingsPanel {
     document.getElementById('btn-reset').addEventListener('click', async () => {
       if (!confirm('确定恢复所有设置为默认值？')) return;
       this.settings = await this.api.resetSettings();
+      this.advDraft = null;
       this.applyAccent();
+      // 恢复默认会把界面语言重置为简体中文，需要立刻同步主窗口与本窗口。
+      if (this.api.previewLanguage) this.api.previewLanguage((this.settings.general && this.settings.general.language) || 'zh-CN');
+      this.syncNav();
       this.renderSection(this.current);
       this.player.showToast('已恢复默认设置');
     });
     document.querySelectorAll('#settings-nav .nav-item').forEach(btn => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('#settings-nav .nav-item').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
+        // 离开高级页前先把当前 DOM 里的编辑内容存进草稿。
+        if (this.current === 'advanced') this.captureAdvancedDraft();
         this.current = btn.dataset.section;
+        this.syncNav();
         this.renderSection(this.current);
       });
     });
   }
 
+  syncNav() {
+    document.querySelectorAll('#settings-nav .nav-item').forEach(b => b.classList.toggle('active', b.dataset.section === this.current));
+  }
+
   async open(section) {
     this.settings = await this.api.getSettings();
-    if (section && SECTIONS[section]) this.current = section;
+    this.advDraft = null;
+    if (isValidSection(section)) this.current = section;
     this.overlay.classList.remove('hidden');
     // 独立设置窗口无需隐藏视频；只有主窗口内嵌模式才需要避让原生窗口。
     if (!window.__mpcqOverlay && !window.__mpcqSettingsHost) this.api.videoVisibility(false);
+    this.applyAccent();
+    this.syncNav();
     this.renderSection(this.current);
   }
 
@@ -300,64 +319,115 @@ class SettingsPanel {
     });
   }
 
+  /** 从当前高级页 DOM 收集编辑内容到草稿（页面尚未渲染高级页时保留已有草稿）。 */
+  captureAdvancedDraft() {
+    if (!this.advDraft) this.advDraft = this.makeAdvancedDraft();
+    const q = id => this.body.querySelector(id);
+    const mpvConf = q('#mpv-conf'); if (mpvConf) this.advDraft.mpvConf = mpvConf.value;
+    const inputConf = q('#input-conf'); if (inputConf) this.advDraft.inputConf = inputConf.value;
+    const shot = q('#screenshot-dir'); if (shot) this.advDraft.screenshotDir = shot.value;
+    const extra = q('#extra-args'); if (extra) this.advDraft.extraArgs = extra.value;
+    const dir = q('#mpv-config-dir'); if (dir) this.advDraft.mpvConfigDir = dir.value;
+    const use = q('#use-custom-config-dir'); if (use) this.advDraft.useSystemMpvConfig = !!use.checked;
+  }
+
+  makeAdvancedDraft() {
+    const adv = (this.settings && this.settings.advanced) || {};
+    return {
+      mpvConf: '', inputConf: '', screenshotDir: adv.screenshotDir || '', extraArgs: adv.extraArgs || '',
+      mpvConfigDir: adv.mpvConfigDir || '', useSystemMpvConfig: !!adv.useSystemMpvConfig
+    };
+  }
+
   async renderAdvanced() {
     document.getElementById('settings-title').textContent = '插件与配置';
-    const mpvConf = await this.api.getMpvConf();
-    const inputConf = await this.api.getInputConf();
-    const scripts = await this.api.listScripts();
+    // 已有草稿时先按草稿回填，避免修改脚本开关/目录后重新渲染把正在编辑的文本冲掉。
+    const prevDraft = this.advDraft;
+    const [mpvConf, inputConf, scripts] = await Promise.all([
+      this.api.getMpvConf(), this.api.getInputConf(), this.api.listScripts()
+    ]);
+    const draft = prevDraft || Object.assign(this.makeAdvancedDraft(), { mpvConf, inputConf });
+    draft.mpvConf = prevDraft ? prevDraft.mpvConf : mpvConf;
+    draft.inputConf = prevDraft ? prevDraft.inputConf : inputConf;
+    this.advDraft = draft;
+    const customOn = !!draft.useSystemMpvConfig;
     this.body.innerHTML = `
       <p class="section-desc">这里直接读写 mpv 原生配置文件。把别人做的 .lua / .js 插件放进配置目录的 scripts/ 文件夹后重启播放器即可生效；启用/停用也需要重启。修改配置后点击「保存并应用」，播放时按 <code>Shift+I</code> 可重新载入 input.conf。</p>
       <div class="setting-group">
         <div class="group-title">mpv 配置目录</div>
+        <div class="setting-row">
+          <div class="setting-label"><span class="name">使用自定义 mpv 配置目录（重启播放器后生效）</span><span class="desc">开启后可指定自己的 mpv 配置目录；关闭时使用默认目录</span></div>
+          <div class="setting-control"><label class="switch"><input type="checkbox" id="use-custom-config-dir" ${customOn ? 'checked' : ''}><span class="slider"></span></label></div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span class="name">自定义 mpv 配置目录</span><span class="desc">留空使用默认目录；切换后重启播放器生效。插件与配置的编辑始终针对当前生效的目录。</span></div>
+          <div class="setting-control"><input type="text" id="mpv-config-dir" value="${escAttr(draft.mpvConfigDir)}" placeholder="例如 D:\\mpv-config"><button class="mini-btn" id="pick-config-dir">选择</button></div>
+        </div>
         <div class="setting-row">
           <div class="setting-label"><span class="name">打开配置目录</span><span class="desc">存放 mpv.conf、input.conf、scripts/、script-opts/</span></div>
           <div class="setting-control"><button class="mini-btn" id="open-config">打开目录</button></div>
         </div>
         <div class="setting-row">
           <div class="setting-label"><span class="name">截图目录</span><span class="desc">mpv 截图保存位置</span></div>
-          <div class="setting-control"><input type="text" id="screenshot-dir" value="${this.settings.advanced.screenshotDir || ''}"><button class="mini-btn" id="pick-screenshot">选择</button></div>
+          <div class="setting-control"><input type="text" id="screenshot-dir" value="${escAttr(draft.screenshotDir)}"><button class="mini-btn" id="pick-screenshot">选择</button></div>
         </div>
         <div class="setting-row">
           <div class="setting-label"><span class="name">附加 mpv 启动参数</span><span class="desc">空格分隔，重启播放器后生效</span></div>
-          <div class="setting-control"><input type="text" data-key="advanced.extraArgs" value="${this.settings.advanced.extraArgs || ''}"></div>
+          <div class="setting-control"><input type="text" id="extra-args" value="${escAttr(draft.extraArgs)}"></div>
         </div>
       </div>
       <div class="setting-group">
         <div class="group-title">脚本插件</div>
         <div id="script-list" class="script-list">${scripts.length ? scripts.map(s => `
           <div class="script-item ${s.enabled ? '' : 'disabled'}">
-            <span class="script-name">${s.name}</span>
+            <span class="script-name">${escHtml(s.name)}</span>
             <span class="script-state">${s.enabled ? '已启用' : '已停用'}</span>
-            <button class="mini-btn" data-script="${s.file}">${s.enabled ? '停用' : '启用'}</button>
+            <button class="mini-btn" data-script="${escAttr(s.file)}">${s.enabled ? '停用' : '启用'}</button>
           </div>`).join('') : '<div class="script-empty">暂无脚本。把 .lua / .js 文件放入配置目录的 scripts/ 文件夹即可。</div>'}</div>
       </div>
       <div class="editor-block">
         <div class="editor-head"><h4>mpv.conf</h4><button class="mini-btn" id="reload-config">重新载入</button></div>
-        <textarea id="mpv-conf">${escapeHtml(mpvConf)}</textarea>
+        <textarea id="mpv-conf" spellcheck="false">${escapeHtml(draft.mpvConf)}</textarea>
       </div>
       <div class="editor-block">
         <div class="editor-head"><h4>input.conf（快捷键绑定）</h4></div>
-        <textarea id="input-conf">${escapeHtml(inputConf)}</textarea>
+        <textarea id="input-conf" spellcheck="false">${escapeHtml(draft.inputConf)}</textarea>
       </div>`;
 
     this.body.querySelector('#open-config').addEventListener('click', () => this.api.openPath('config'));
     this.body.querySelector('#pick-screenshot').addEventListener('click', async () => {
       const dir = await this.api.chooseDirectory('选择截图目录');
-      if (dir) this.body.querySelector('#screenshot-dir').value = dir;
+      if (dir) { this.body.querySelector('#screenshot-dir').value = dir; draft.screenshotDir = dir; }
     });
+    this.body.querySelector('#pick-config-dir').addEventListener('click', async () => {
+      const dir = await this.api.chooseDirectory('选择 mpv 配置目录');
+      if (dir) { this.body.querySelector('#mpv-config-dir').value = dir; draft.mpvConfigDir = dir; }
+    });
+    this.body.querySelector('#use-custom-config-dir').addEventListener('change', e => { draft.useSystemMpvConfig = !!e.target.checked; });
     this.body.querySelectorAll('[data-script]').forEach(btn => {
       btn.addEventListener('click', async () => {
+        this.captureAdvancedDraft();
         await this.api.toggleScript(btn.dataset.script);
         this.renderAdvanced();
+        this.player.showToast('已切换脚本开关，重启播放器后生效');
       });
     });
     this.body.querySelector('#reload-config').addEventListener('click', async () => {
       await this.api.reloadConfig();
-      this.player.showToast('已请求 mpv 重新载入配置');
+      this.player.showToast('已重新加载 mpv 配置与快捷键');
     });
-    this.body.querySelector('[data-key="advanced.extraArgs"]').addEventListener('input', e => {
-      this.settings.advanced.extraArgs = e.target.value;
-    });
+    const bindDraft = (sel, key) => {
+      const el = this.body.querySelector(sel);
+      if (!el) return;
+      const handler = () => { draft[key] = el.value; };
+      el.addEventListener('input', handler);
+      el.addEventListener('change', handler);
+    };
+    bindDraft('#mpv-conf', 'mpvConf');
+    bindDraft('#input-conf', 'inputConf');
+    bindDraft('#screenshot-dir', 'screenshotDir');
+    bindDraft('#extra-args', 'extraArgs');
+    bindDraft('#mpv-config-dir', 'mpvConfigDir');
   }
 
   async renderAbout() {
@@ -491,23 +561,28 @@ class SettingsPanel {
 
   applyAccent() {
     const color = this.get(this.settings, 'interface.accent');
-    if (color) document.documentElement.style.setProperty('--accent', color);
+    if (!color) return;
+    if (window.applyAccentColor) window.applyAccentColor(color);
+    else document.documentElement.style.setProperty('--accent', color);
   }
 
   async save() {
-    // 收集基础设置
-    if (this.current in SECTIONS) {
-      // 已在输入时写入 this.settings
-    } else if (this.current === 'advanced') {
-      const mpvConf = this.body.querySelector('#mpv-conf');
-      const inputConf = this.body.querySelector('#input-conf');
-      const screenshotDir = this.body.querySelector('#screenshot-dir');
-      if (mpvConf) await this.api.setMpvConf(mpvConf.value);
-      if (inputConf) await this.api.setInputConf(inputConf.value);
-      if (screenshotDir) this.settings.advanced.screenshotDir = screenshotDir.value;
+    // 高级页（mpv.conf / input.conf / 目录等）的编辑无论当前停留在哪一页，保存时都要落盘。
+    if (this.current === 'advanced') this.captureAdvancedDraft();
+    if (this.advDraft) {
+      const d = this.advDraft;
+      await this.api.setMpvConf(d.mpvConf);
+      await this.api.setInputConf(d.inputConf);
+      const adv = this.settings.advanced || (this.settings.advanced = {});
+      adv.screenshotDir = String(d.screenshotDir || '').trim();
+      adv.extraArgs = String(d.extraArgs || '').trim();
+      adv.mpvConfigDir = String(d.mpvConfigDir || '').trim();
+      adv.useSystemMpvConfig = !!d.useSystemMpvConfig;
     }
     this.settings = await this.api.setSettings(this.settings);
+    this.advDraft = null;
     this.applyAccent();
+    if (this.api.previewLanguage) this.api.previewLanguage((this.settings.general && this.settings.general.language) || 'zh-CN');
     this.player.showToast('设置已保存');
     this.close();
   }

@@ -33,13 +33,17 @@
       <div class="hint-sub">打开文件开始播放 · 支持 mpv 全部插件与脚本</div>
       <div class="hint-keys">Ctrl+O 打开 &nbsp;·&nbsp; 拖放文件到窗口 &nbsp;·&nbsp; F 全屏</div>
     </div>
-    <div id="drop-hint" class="drop-hint">松开以播放</div>
-    <div id="osd-toast" class="osd-toast hidden"></div>
-    <div id="update-banner" class="update-banner hidden">
-      <span id="update-banner-text">发现新版本</span>
-      <button id="update-banner-btn" class="mini-btn">查看</button>
-      <button id="update-banner-close" class="update-banner-close" aria-label="关闭">×</button>
+    <!-- 纯音频播放时的信息视图：没有视频轨时隐藏 mpv 原生黑窗，显示这里 -->
+    <div id="audio-view" class="audio-view hidden">
+      <div class="audio-disc">
+        <svg viewBox="0 0 24 24" width="54" height="54" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2-2.45V6.2l11-2.2v11.05a2.5 2.5 0 1 1-2-2.45V7.05l-7 1.4v10.05Z" fill="currentColor"/></svg>
+      </div>
+      <div class="audio-kicker">正在播放音频</div>
+      <div class="audio-title" id="audio-title">—</div>
+      <div class="audio-meta" id="audio-meta"></div>
     </div>
+    <div id="drop-hint" class="drop-hint">松开以播放（字幕 / XML 弹幕将加载到当前视频）</div>
+    <div id="osd-toast" class="osd-toast hidden"></div>
   </main>
 
   <!-- 底部控制栏 -->
@@ -50,6 +54,9 @@
         <div id="buffered" class="buffered"></div>
         <input type="range" id="seekbar" min="0" max="1000" value="0" step="1" aria-label="播放进度">
         <div class="progress-glow" id="progress-glow"></div>
+        <!-- A-B 循环标记 -->
+        <div class="ab-mark hidden" id="ab-marker-a" title="A 点"></div>
+        <div class="ab-mark b hidden" id="ab-marker-b" title="B 点"></div>
       </div>
       <span class="time" id="time-total">00:00</span>
     </div>
@@ -88,6 +95,8 @@
     <span id="status-resolution">—</span>
     <span class="sep"></span>
     <span id="status-fps">—</span>
+    <span class="sep hidden" id="status-chapter-sep"></span>
+    <span id="status-chapter" class="status-chapter hidden"></span>
     <span class="spacer"></span>
     <span id="status-time">00:00 / 00:00</span>
   </div>
@@ -104,48 +113,11 @@
       <button id="btn-pl-clear" class="mini-btn">清空</button>
     </div>
     <ul id="playlist-items"></ul>
-    <div class="panel-foot">双击项目播放 · 右键移除</div>
+    <div class="panel-foot">双击项目播放 · 右键移除 · 悬停可上移/下移</div>
   </aside>
 
-  <!-- 轨道选择菜单 -->
+  <!-- 轨道选择 -->
   <div id="track-menu" class="track-menu hidden"></div>
-
-  <!-- 设置面板 -->
-  <div id="settings-overlay" class="overlay hidden">
-    <div class="settings-dialog">
-      <div class="settings-sidebar">
-        <div class="settings-brand">
-          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2.5 3.5 7v10L12 21.5 20.5 17V7L12 2.5Z" fill="currentColor"/></svg>
-          <span>设置</span>
-        </div>
-        <nav id="settings-nav">
-          <button class="nav-item active" data-section="general">常规</button>
-          <button class="nav-item" data-section="playback">播放</button>
-          <button class="nav-item" data-section="video">画面</button>
-          <button class="nav-item" data-section="audio">音频</button>
-          <button class="nav-item" data-section="subtitle">字幕</button>
-          <button class="nav-item" data-section="interface">界面</button>
-          <button class="nav-item" data-section="network">网络</button>
-          <button class="nav-item" data-section="advanced">插件与配置</button>
-          <button class="nav-item" data-section="about">关于</button>
-        </nav>
-        <div class="sidebar-foot">
-          <button id="btn-reset" class="mini-btn danger">恢复默认</button>
-        </div>
-      </div>
-      <div class="settings-content">
-        <div class="settings-head">
-          <h2 id="settings-title">常规</h2>
-          <button class="icon-btn" id="btn-settings-close">✕</button>
-        </div>
-        <div class="settings-body" id="settings-body"></div>
-        <div class="settings-foot">
-          <span class="hint-text" id="settings-hint">设置即时生效</span>
-          <button id="btn-settings-save" class="primary-btn">保存并应用</button>
-        </div>
-      </div>
-    </div>
-  </div>
 
   <!-- 关于 -->
   <div id="about-overlay" class="overlay hidden">
@@ -158,10 +130,17 @@
     </div>
   </div>
 
+  <!-- 更新提示条：放在 #app 顶层而不是 #video-area 里，
+       否则播放时会被 mpv 原生视频窗口整个盖住，用户根本看不到“发现新版本”。 -->
+  <div id="update-banner" class="update-banner hidden">
+    <span id="update-banner-text">发现新版本</span>
+    <button id="update-banner-btn" class="mini-btn">查看</button>
+    <button id="update-banner-close" class="update-banner-close" aria-label="关闭">×</button>
+  </div>
+
 </div>
 <script src="js/i18n.js"></script>
 <script src="js/player.js"></script>
-<script src="js/settings.js"></script>
 <script src="js/context-menu.js"></script>
 <script src="js/panels.js"></script>
 <script src="js/app.js"></script>

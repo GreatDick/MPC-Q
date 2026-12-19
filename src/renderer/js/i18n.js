@@ -6,7 +6,7 @@
  */
 const EN = {
   // 通用
-  '就绪': 'Ready', '播放中': 'Playing', '已暂停': 'Paused', '载入中…': 'Loading…',
+  '就绪': 'Ready', '播放中': 'Playing', '已暂停': 'Paused', '已播完': 'Ended', '载入中…': 'Loading…',
   '未打开文件': 'No file opened', '未知': 'Unknown', '关闭': 'Close',
   '设置': 'Settings', '常规': 'General', '播放': 'Playback', '画面': 'Video',
   '音频': 'Audio', '字幕': 'Subtitles', '界面': 'Interface', '关于': 'About',
@@ -196,7 +196,39 @@ const EN = {
   '播放区右键菜单：文件、播放、画面、音频、字幕、设置等全部功能集中于此。':
     'Right-click the video for file, playback, video, audio, subtitle and settings commands.',
   '文件、播放、画面、音频、字幕、设置等全部功能都可在画面上右键调用。':
-    'All file, playback, video, audio, subtitle and settings commands are available from the video context menu.'
+    'All file, playback, video, audio, subtitle and settings commands are available from the video context menu.',
+  // 新增：右键菜单 / 状态栏 / 音频视图 / 设置项
+  '播放速度': 'Playback speed', '画面调节': 'Picture adjustments',
+  '截图（不含字幕）\tS': 'Screenshot (video only)\tS',
+  'B站 XML 弹幕': 'Bilibili XML danmaku',
+  '窗口置顶': 'Always on top', '总是显示在其他窗口之上': 'Keep the player above other windows',
+  '最近播放': 'Recent', '暂无最近播放': 'No recent items',
+  '章节': 'Chapters', '暂无章节': 'No chapters',
+  'A-B 循环': 'A-B loop', '设为 A 点': 'Set A point', '设为 B 点': 'Set B point',
+  '清除 A-B 循环': 'Clear A-B loop', '已设置 A 点': 'A point set', '已设置 B 点': 'B point set',
+  '已清除 A-B 循环': 'A-B loop cleared', 'A-B 循环：': 'A-B loop: ',
+  '音频文件': 'Audio file', '正在播放音频': 'Now playing audio',
+  '上移': 'Move up', '下移': 'Move down', '在列表中上移': 'Move up in playlist', '在列表中下移': 'Move down in playlist',
+  '自定义 mpv 配置目录': 'Custom mpv config folder',
+  '使用自定义 mpv 配置目录（重启播放器后生效）': 'Use a custom mpv config folder (takes effect after restart)',
+  '留空使用默认目录；切换后重启播放器生效。插件与配置的编辑始终针对当前生效的目录。':
+    'Leave empty to use the default folder. A different folder takes effect after restart; plugin and config editing always targets the active folder.',
+  '选择目录': 'Choose folder',
+  '刷新': 'Refresh', '安装': 'Install', '已安装': 'Installed', '未安装': 'Not installed',
+  '当前没有正在播放的文件，无法加载字幕': 'Nothing is playing; cannot load subtitles',
+  '当前没有正在播放的文件，无法加载弹幕': 'Nothing is playing; cannot load danmaku',
+  '已加载弹幕': 'Danmaku loaded', '弹幕加载失败（未找到 danmaku_xml 脚本或文件无效）':
+    'Failed to load danmaku (danmaku_xml script missing or file invalid)',
+  '无法播放该文件': 'Failed to play this file', '播放失败': 'Playback failed',
+  '已重新加载 mpv 配置与快捷键': 'mpv config and key bindings reloaded',
+  '播放列表已清空': 'Playlist cleared',
+  // 快捷键说明
+  '快捷键': 'Shortcuts',
+  '默认': 'Default', '外挂': 'External', '无可用轨道': 'No tracks available',
+  '窗口置顶: 开启': 'Always on top: On', '窗口置顶: 关闭': 'Always on top: Off',
+  '截图失败:': 'Screenshot failed:',
+  '已切换脚本开关，重启播放器后生效': 'Script toggled; takes effect after restart',
+  '实时渲染测试画面': 'Live rendered test pattern'
 };
 
 const PREFIX_KEYS = Object.keys(EN).filter(k => /[:：（(]$/.test(k)).sort((a, b) => b.length - a.length);
@@ -218,12 +250,23 @@ function translateString(value) {
   return value;
 }
 
+let observer = null;
+
+/** 执行翻译并丢弃本次翻译自身引起的 DOM 变更记录，避免“译文被当成新原文”。 */
+function runApply(root) {
+  applyI18n(root);
+  if (observer) { try { observer.takeRecords(); } catch (e) { /* ignore */ } }
+}
+
 function applyI18n(root) {
   if (!root || !document.createTreeWalker) return;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+  // 文本节点作为根时（动态设值）直接处理它自己；元素作为根时遍历其子树。
+  const walkerRoot = root.nodeType === 3 ? (root.parentElement || root) : root;
+  const walker = document.createTreeWalker(walkerRoot, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const tag = node.parentElement && node.parentElement.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE') return NodeFilter.FILTER_REJECT;
+      if (root.nodeType === 3 && node !== root) return NodeFilter.FILTER_REJECT;
       return node.nodeValue && node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     }
   });
@@ -234,8 +277,10 @@ function applyI18n(root) {
     const next = translateString(node.__i18nOriginal);
     if (next !== node.nodeValue) node.nodeValue = next;
   }
-  if (root.querySelectorAll) {
-    for (const el of root.querySelectorAll('*')) {
+  if (walkerRoot.querySelectorAll) {
+    // 根节点可能是 document（nodeType 9）或 Element（1），两种都要遍历到所有元素，否则属性翻译会整体失效。
+    const els = walkerRoot.nodeType === 1 ? [walkerRoot, ...walkerRoot.querySelectorAll('*')] : [...walkerRoot.querySelectorAll('*')];
+    for (const el of els) {
       if (!el.__i18nAttrs) el.__i18nAttrs = {};
       for (const attr of ['title', 'placeholder', 'aria-label']) {
         const original = el.__i18nAttrs[attr] === undefined ? el.getAttribute(attr) : el.__i18nAttrs[attr];
@@ -255,7 +300,7 @@ function setLanguage(lang, persist) {
     try { localStorage.setItem('mpcq.language', current); } catch (e) { /* ignore */ }
   }
   document.documentElement.lang = current;
-  applyI18n(document);
+  runApply(document);
   window.dispatchEvent(new CustomEvent('mpcq:languagechange', { detail: { language: current } }));
 }
 
@@ -273,15 +318,41 @@ if (document.readyState === 'loading') {
   applyI18n(document);
 }
 
-const observer = new MutationObserver(mutations => {
+observer = new MutationObserver(mutations => {
+  // 队列里有外部改动时，批量收集受影响的节点后统一重译一次，避免高频 setText 引起重复遍历。
+  const roots = new Set();
   for (const m of mutations) {
     if (m.type === 'childList') {
       for (const node of m.addedNodes) {
-        if (node.nodeType === 1 || node.nodeType === 3) applyI18n(node.nodeType === 3 ? node.parentElement : node);
+        if (node.nodeType === 1) roots.add(node);
+        else if (node.nodeType === 3 && node.parentElement) {
+          // JS 重新设置了文本（如状态栏）：把它当作新的原文，再翻译成当前语言。
+          node.__i18nOriginal = node.nodeValue;
+          roots.add(node.parentElement);
+        }
       }
-    } else if (m.type === 'characterData' && m.target.nodeType === 3) {
-      applyI18n(m.target.parentElement);
+    } else if (m.type === 'characterData' && m.target.nodeType === 3 && m.target.parentElement) {
+      m.target.__i18nOriginal = m.target.nodeValue;
+      roots.add(m.target.parentElement);
     }
+  }
+  for (const root of roots) {
+    if (root && root.isConnected !== false) runApply(root);
   }
 });
 observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+
+/**
+ * 应用主题强调色（写入 --accent 及由它派生的柔和/光晕变量）。
+ * 主窗口与设置窗口共用，保证改色后两处同步生效。
+ */
+window.applyAccentColor = function applyAccentColor(color) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(color || '').trim());
+  if (!m) return;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const style = document.documentElement.style;
+  style.setProperty('--accent', '#' + m[1]);
+  style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, 0.16)`);
+  style.setProperty('--accent-glow', `rgba(${r}, ${g}, ${b}, 0.55)`);
+};

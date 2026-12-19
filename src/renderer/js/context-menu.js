@@ -30,11 +30,11 @@ class ContextMenu {
 
     const audioTracks = tracks.filter(t => t.type === 'audio').map(t =>
       this.radio(`${t.id}. ${t.title || t.lang || window.t('音轨') + ' ' + t.id}${t.default ? window.t('（默认）') : ''}`,
-        `aid:${t.id}`, String(num(s.aid, 1)) === String(t.id)));
+        `aid:${t.id}`, String(s.aid) === String(t.id)));
     audioTracks.push(this.radio('禁用音频', 'aid:no', s.aid === 'no' || s.aid === false));
     const subTracks = tracks.filter(t => t.type === 'sub').map(t =>
       this.radio(`${t.id}. ${t.title || t.lang || window.t('字幕') + ' ' + t.id}${t.default ? window.t('（默认）') : ''}`,
-        `sid:${t.id}`, String(num(s.sid, 1)) === String(t.id)));
+        `sid:${t.id}`, String(s.sid) === String(t.id)));
     subTracks.push(this.radio('关闭字幕', 'sid:no', s.sid === 'no' || s.sid === false));
 
     const speed = num(s.speed, 1);
@@ -46,6 +46,31 @@ class ContextMenu {
     const rotate = num(s['video-rotate'], 0);
     const hwdec = s['hwdec-current'] || s.hwdec || 'no';
     const playing = hasMedia;
+    // mpv 返回的比例是浮点数（如 1.33333333333333），不能用字符串全等比较。
+    const aspectAuto = aspectOverride === undefined || aspectOverride === null || aspectOverride === -1 ||
+      aspectOverride === 'auto' || (typeof aspectOverride === 'string' && !Number.isFinite(Number(aspectOverride)));
+    const aspectIs = target => !aspectAuto && typeof aspectOverride === 'number' && Math.abs(aspectOverride - target) < 0.002;
+
+    // 章节
+    const chapters = Array.isArray(s.chapters) ? s.chapters : [];
+    const curChapter = typeof s.chapter === 'number' ? s.chapter : -1;
+    const chapterItems = chapters.length
+      ? chapters.map((c, i) => this.radio(`${i + 1}. ${c.title || formatTime(c.time || 0)}`, `chapter:${i}`, curChapter === i, playing))
+      : [this.item('暂无章节', 'noop', false)];
+    // A-B 循环（mpv 原生 ab-loop-a / ab-loop-b 属性）
+    const abA = s['ab-loop-a'];
+    const abB = s['ab-loop-b'];
+    const aSet = typeof abA === 'number';
+    const bSet = typeof abB === 'number';
+    const abLabel = !aSet ? '设为 A 点' : (!bSet ? '设为 B 点' : '清除 A-B 循环');
+    // 最近播放
+    const recent = (this.h.getRecent && this.h.getRecent()) || [];
+    const recentItems = recent.length
+      ? recent.slice(0, 10).map((f, i) => {
+        const label = /^[a-z][a-z0-9+.-]*:\/\//i.test(f) ? f : (String(f).split(/[\\/]/).pop() || f);
+        return this.item(label.length > 56 ? label.slice(0, 26) + '…' + label.slice(-27) : label, `recent:${i}`);
+      })
+      : [this.item('暂无最近播放', 'noop', false)];
 
     const items = [
       this.sub('文件', [
@@ -54,6 +79,7 @@ class ContextMenu {
         this.item('添加网络地址到列表…\tCtrl+Shift+U', 'open-url-append'),
         this.item('添加文件到播放列表…\tCtrl+Shift+O', 'open-folder'),
         this.item('重新播放最近视频', 'replay-recent'),
+        this.sub('最近播放', recentItems, recent.length > 0),
         this.sep(),
         this.check('显示播放列表', 'playlist-toggle', !document.getElementById('playlist-panel').classList.contains('hidden')),
         this.item('打开 mpv 配置目录', 'config-dir'),
@@ -83,11 +109,18 @@ class ContextMenu {
         ]),
         this.sep(),
         this.item('逐帧前进', 'frame-step', playing),
-        this.item('逐帧后退', 'frame-back-step', playing)
+        this.item('逐帧后退', 'frame-back-step', playing),
+        this.sep(),
+        this.sub('A-B 循环', [
+          this.item(abLabel, 'ab-loop', playing),
+          this.item('清除 A-B 循环', 'ab-clear', playing && aSet)
+        ], playing),
+        this.sub('章节', chapterItems, playing && chapters.length > 0)
       ]),
 
       this.sub('画面', [
         this.check('全屏\tF', 'fullscreen', !!s.fullscreen),
+        this.check('窗口置顶', 'always-on-top', !!s.alwaysOnTop),
         this.sep(),
         this.sub('截图', [
           this.item('截图（不含字幕）\tS', 'screenshot:video', playing),
@@ -96,12 +129,12 @@ class ContextMenu {
         this.item('打开截图目录', 'screenshot-dir'),
         this.sep(),
         this.sub('画面比例', [
-          this.radio('自动', 'aspect:-1', aspectOverride === undefined || aspectOverride === null || aspectOverride === -1 || aspectOverride === 'auto'),
-          this.radio('4:3', 'aspect:1.333333', String(aspectOverride) === '1.333333'),
-          this.radio('16:9', 'aspect:1.777778', String(aspectOverride) === '1.777778'),
-          this.radio('16:10', 'aspect:1.6', String(aspectOverride) === '1.6'),
-          this.radio('1:1', 'aspect:1', String(aspectOverride) === '1'),
-          this.radio('2.35:1', 'aspect:2.35', String(aspectOverride) === '2.35')
+          this.radio('自动', 'aspect:-1', aspectAuto),
+          this.radio('4:3', 'aspect:1.333333', aspectIs(4 / 3)),
+          this.radio('16:9', 'aspect:1.777778', aspectIs(16 / 9)),
+          this.radio('16:10', 'aspect:1.6', aspectIs(1.6)),
+          this.radio('1:1', 'aspect:1', aspectIs(1)),
+          this.radio('2.35:1', 'aspect:2.35', aspectIs(2.35))
         ], playing),
         this.sub('旋转画面', [0, 90, 180, 270].map(v => this.radio(`${v}°`, `rotate:${v}`, rotate === v)), playing),
         this.sub('硬件解码', ['no', 'auto', 'auto-safe', 'd3d11va', 'nvdec'].map(v =>
@@ -177,7 +210,36 @@ class ContextMenu {
     if (id === 'statusbar') return this.h.setStatusBar(document.getElementById('statusbar').style.display === 'none');
     if (id === 'reload-config') {
       await api.reloadConfig();
-      return this.h.toast('mpv 配置已重新加载');
+      return this.h.toast('已重新加载 mpv 配置与快捷键');
+    }
+    if (id === 'always-on-top') {
+      const cur = await api.getSettings();
+      const next = !(cur && cur.interface && cur.interface.alwaysOnTop);
+      await api.setSettings({ interface: { alwaysOnTop: next } });
+      return this.h.toast(next ? '窗口置顶: 开启' : '窗口置顶: 关闭');
+    }
+    if (id === 'noop') return;
+    if (id.startsWith('recent:')) {
+      const idx = Number(id.slice(7));
+      const ok = await api.replayRecent(idx);
+      return this.h.toast(ok ? '已重新打开最近播放的视频' : '没有可重新播放的最近视频');
+    }
+    if (id.startsWith('chapter:')) {
+      return mpv('set_property', ['chapter', Number(id.slice(8))]);
+    }
+    if (id === 'ab-loop') {
+      await mpv('ab-loop');
+      const p = await api.getProps(['ab-loop-a', 'ab-loop-b']);
+      const a = p && p['ab-loop-a'];
+      const b = p && p['ab-loop-b'];
+      if (typeof a !== 'number') return this.h.toast('已清除 A-B 循环');
+      if (typeof b !== 'number') return this.h.toast(`${window.t('已设置 A 点')} ${formatTime(a)}`);
+      return this.h.toast(`${window.t('A-B 循环：')}${formatTime(a)} - ${formatTime(b)}`);
+    }
+    if (id === 'ab-clear') {
+      await mpv('set_property', ['ab-loop-a', 'no']);
+      await mpv('set_property', ['ab-loop-b', 'no']);
+      return this.h.toast('已清除 A-B 循环');
     }
 
     if (id === 'toggle-pause') return mpv('cycle', ['pause']);
@@ -218,21 +280,18 @@ class ContextMenu {
     if (id.startsWith('aid:')) return mpv('set_property', ['aid', id.slice(4) === 'no' ? 'no' : Number(id.slice(4))]);
     if (id.startsWith('sid:')) return mpv('set_property', ['sid', id.slice(4) === 'no' ? 'no' : Number(id.slice(4))]);
     if (id === 'sub-add') {
-      const files = await api.openFileDialog();
-      if (files.length) {
-        await mpv('sub-add', [files[0], 'select']);
-        this.h.toast('已加载字幕');
-      }
+      const files = await api.openSubtitleDialog();
+      if (files && files.length) await api.addSubtitles(files);
       return;
     }
-    if (id === 'danmaku:toggle') return mpv('script-message-to', ['danmaku_xml', 'toggle']);
+    if (id === 'danmaku:toggle') {
+      const res = await api.mpv('script-message-to', ['danmaku_xml', 'toggle']);
+      return this.h.toast(res && res.error ? '弹幕插件未启用' : '弹幕开关已切换');
+    }
     if (id === 'danmaku:off') return mpv('script-message-to', ['danmaku_xml', 'off']);
     if (id === 'danmaku:load') {
-      const files = await api.openFileDialog();
-      if (files.length) {
-        await mpv('script-message-to', ['danmaku_xml', 'load', files[0]]);
-        this.h.toast('已加载 XML 弹幕');
-      }
+      const files = await api.openDanmakuDialog();
+      if (files && files.length) await api.loadDanmaku(files[0]);
       return;
     }
   }

@@ -25,10 +25,21 @@
   const panelClose = panel.close.bind(panel);
   panel.close = function () { panelClose(); closeWindow(); };
   document.getElementById('btn-settings-close').addEventListener('click', closeWindow);
+  // 点空白处收起所有自绘下拉，避免下拉列表一直悬在页面上。
+  document.addEventListener('click', e => {
+    if (e.target.closest && e.target.closest('.dd')) return;
+    document.querySelectorAll('.dd-list:not(.hidden)').forEach(l => l.classList.add('hidden'));
+  });
   // 无边框窗口没有系统标题栏的 ×，用页面内唯一的 ✕ 或 Esc 关闭。
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
-    if (document.querySelector('.dd-list:not(.hidden)')) return; // 让下拉先自己收起
+    const openList = document.querySelector('.dd-list:not(.hidden)');
+    if (openList) {
+      // Esc 先收起打开的下拉列表（之前这里直接 return，导致 Esc 完全无效）。
+      openList.classList.add('hidden');
+      e.preventDefault();
+      return;
+    }
     closeWindow();
   });
   api.onSettingsToast((text) => {
@@ -39,10 +50,9 @@
   });
   api.onSettingsSection((section) => {
     if (!section) return;
-    const btn = document.querySelector(`#settings-nav .nav-item[data-section="${section}"]`);
-    if (!btn) return;
-    document.querySelectorAll('#settings-nav .nav-item').forEach(b => b.classList.toggle('active', b === btn));
+    if (panel.current === 'advanced') panel.captureAdvancedDraft();
     panel.current = section;
+    panel.syncNav();
     panel.renderSection(section);
   });
 
