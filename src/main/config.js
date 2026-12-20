@@ -177,18 +177,18 @@ Shift+I load-input-conf
 
 function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
 
-// mpv stats 信息面板配色：ASS 颜色为 BBGGRR。
-// 标签用白色粗体、数值用亮青色，配合深色半透明底框，避免整屏同色且亮画面看不清。
-// ass_b1 / ass_b0 会覆盖 stats.lua 中 bold() 的前景色：标签白色，标签结束后恢复数值亮青色。
+// mpv stats 信息面板配色：ASS 颜色按 BBGGRR 顺序书写（不是 RGB）。
+// 标签白色粗体、数值暖黄色（#FFE08A），配合深色半透明底框，避免蓝色系同色且亮画面看不清。
+// ass_b1 / ass_b0 会覆盖 stats.lua 中 bold() 的前景色：标签白色，标签结束后恢复数值暖黄色。
 const STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
-# ASS 颜色格式 BBGGRR；白色粗体标签 + 亮青色数值 + 深色底框，亮暗画面都可读。
-font_color=FFF3D8
+# ASS 颜色格式 BBGGRR；白色粗体标签 + 暖黄色数值 + 深色底框，亮暗画面都可读。
+font_color=8AE0FF
 ass_b1={\\b1\\1c&HFFFFFF&}
-ass_b0={\\b0\\1c&HFFF3D8&}
+ass_b0={\\b0\\1c&H8AE0FF&}
 border_color=000000
 border_size=3
 alpha=10
-plot_color=FFE77F
+plot_color=B0FF8C
 plot_bg_color=201A14
 plot_bg_border_color=3A4650
 `;
@@ -205,6 +205,20 @@ plot_color=FFDC78
 plot_bg_color=1A1A1A
 `;
 
+// v1.15.4 的默认配色：当时误把 RGB 写成 BBGGRR（FFF3D8 实际显示为浅蓝），一并迁移修正。
+const V154_STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
+# ASS 颜色格式 BBGGRR；白色粗体标签 + 亮青色数值 + 深色底框，亮暗画面都可读。
+font_color=FFF3D8
+ass_b1={\\b1\\1c&HFFFFFF&}
+ass_b0={\\b0\\1c&HFFF3D8&}
+border_color=000000
+border_size=3
+alpha=10
+plot_color=FFE77F
+plot_bg_color=201A14
+plot_bg_border_color=3A4650
+`;
+
 /** 写入/升级默认配色；用户自行修改过 stats.conf 时不覆盖。 */
 function ensureStatsStyle(dir) {
   try {
@@ -216,7 +230,7 @@ function ensureStatsStyle(dir) {
       return;
     }
     const cur = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim();
-    if (cur === LEGACY_STATS_OPTS_CONTENT.trim()) {
+    if (cur === LEGACY_STATS_OPTS_CONTENT.trim() || cur === V154_STATS_OPTS_CONTENT.trim()) {
       fs.writeFileSync(file, STATS_OPTS_CONTENT, 'utf8');
     }
   } catch (e) { /* 只读配置目录时跳过 */ }

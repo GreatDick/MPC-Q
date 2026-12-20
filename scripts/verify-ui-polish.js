@@ -162,11 +162,12 @@ async function targetOf(predicate, timeout = 12000) {
     let mpvConf = '';
     try { mpvConf = fs.readFileSync(mpvConfPath, 'utf8'); } catch (e) { mpvConf = ''; }
     check('Tab 信息面板区分标签/数值颜色并启用深色底框',
-      /font_color\s*=\s*FFF3D8/i.test(statsConf) &&
+      /font_color\s*=\s*8AE0FF/i.test(statsConf) &&
       /ass_b1\s*=\s*\{\\b1\\1c&HFFFFFF&\}/i.test(statsConf) &&
-      /ass_b0\s*=\s*\{\\b0\\1c&HFFF3D8&\}/i.test(statsConf) &&
+      /ass_b0\s*=\s*\{\\b0\\1c&H8AE0FF&\}/i.test(statsConf) &&
+      /plot_color\s*=\s*B0FF8C/i.test(statsConf) &&
       /border_color\s*=\s*000000/i.test(statsConf) &&
-      !/font_color\s*=\s*(FFDC78|FFFFFF)/i.test(statsConf) &&
+      !/font_color\s*=\s*(FFDC78|FFF3D8|FFFFFF)/i.test(statsConf) &&
       /^\s*osd-border-style\s*=\s*opaque-box\b/im.test(mpvConf),
       statsConf.replace(/\s+/g, ' ').trim().slice(0, 180) + ' | mpv=' + mpvConf.replace(/\s+/g, ' ').trim().slice(-120));
 
