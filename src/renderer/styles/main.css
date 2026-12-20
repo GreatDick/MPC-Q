@@ -434,6 +434,8 @@ body.main-host #settings-overlay { display: none !important; }
 .renderer-status-label { flex: 0 0 78px; color: var(--fg-dim); }
 .renderer-status-value { color: var(--fg); line-height: 1.5; word-break: break-word; }
 .renderer-status-actions { margin-top: 8px; }
+.path-field { display: flex; align-items: center; gap: 8px; width: 100%; }
+.path-field input[type=text] { flex: 1 1 auto; min-width: 180px; }
 .renderer-warning { margin-top: 8px; padding: 8px 10px; border: 1px solid rgba(255, 190, 92, .35); border-radius: 6px; background: rgba(255, 190, 92, .08); color: var(--fg-dim); line-height: 1.6; }
 .update-banner {
   position: absolute; top: 12px; right: 16px; z-index: 40;

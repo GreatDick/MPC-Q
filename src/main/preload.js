@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('mpcq', {
   exportPlaylist: () => ipcRenderer.invoke('app:export-playlist'),
   showInFolder: () => ipcRenderer.invoke('app:show-in-folder'),
   chooseDirectory: (title) => ipcRenderer.invoke('app:choose-directory', title),
+  chooseFile: (title, filters) => ipcRenderer.invoke('app:choose-file', title, filters),
   openFiles: (files, append) => ipcRenderer.invoke('app:open-files', files, append),
   openUrlDialog: (append) => ipcRenderer.invoke('app:open-url-window', append),
   closeUrlDialog: () => ipcRenderer.invoke('app:close-url-window'),

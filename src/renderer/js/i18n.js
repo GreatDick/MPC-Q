@@ -120,26 +120,36 @@ const EN = {
     'When off, the built-in control bar is used; native OSC is always enabled in fullscreen',
   '播放时自动隐藏鼠标': 'Hide cursor while playing', '显示底部状态栏': 'Show status bar',
   '扩展': 'Extensions',
-  '外部滤镜、解码器与渲染器（mpv 原生能力）。滤镜与解码器保存后立即生效；外部渲染器参数保存后会自动重启播放内核生效，如果所选后端在当前设备不可用会自动回退到兼容模式。注意：mpv 不支持加载 madVR 等 DirectShow 外部渲染器，这里可切换 mpv 的视频输出驱动与 GPU 后端（--vo / --gpu-api / --gpu-context）。':
-    'External filters, decoders and renderers (native mpv features). Filters and decoders apply immediately after saving; renderer options restart the mpv core automatically and fall back to a compatible mode if the selected backend is unavailable. Note: mpv cannot load DirectShow renderers such as madVR; here you can switch mpv video output drivers and GPU backends (--vo / --gpu-api / --gpu-context).',
+  '外部滤镜、解码器与渲染器（mpv 原生能力）。注意：mpv 的解码器和渲染器是内核内置驱动/解码器名称，不是可单独选择的 .dll/.exe 路径，也不能加载 madVR、LAV 这类外部 DirectShow 组件；如需其它解码器或渲染器，请在下方选择自带它们的外置 mpv.exe 内核。滤镜与解码器保存后立即生效；渲染器与外置内核保存后会自动重启播放内核生效，不可用时自动回退。':
+    'External filters, decoders and renderers (native mpv features). Note: mpv decoders and renderers are built-in driver/decoder names, not selectable .dll/.exe paths, and mpv cannot load DirectShow components such as madVR or LAV. To use other decoders or renderers, choose an external mpv.exe core that includes them below. Filters and decoders apply immediately after saving; renderer and core changes restart mpv automatically and fall back when unavailable.',
+  '外部播放内核（可选）': 'External playback core (optional)',
+  '外置 mpv.exe 路径': 'External mpv.exe path',
+  '留空使用随包内置 mpv': 'Leave empty to use the bundled mpv',
+  '可选择现成的 mpv.exe 作为播放内核；保存前会运行 --version 校验，生效后热重启内核并保留当前文件与进度；外置内核启动失败会自动临时回退内置内核':
+    'Choose an existing mpv.exe as the playback core. It is checked with --version before saving, then mpv restarts hot while keeping the current file and position. If the external core fails to start, MPC-Q falls back to the bundled core.',
+  '选择…': 'Browse…',
   '外部滤镜': 'External filters', '视频滤镜链': 'Video filter chain',
   'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜':
     'mpv vf syntax; separate multiple filters with commas; leave empty to disable',
   '音频滤镜链': 'Audio filter chain',
   'mpv af 语法；与「响度归一化」自动组合，保存后立即生效':
     'mpv af syntax; combined automatically with Volume normalization and applied on save',
+  '解码器优先级（mpv 内置）': 'Decoder priority (built into mpv)',
   '外部解码器': 'External decoders', '视频解码器优先级': 'Video decoder priority',
   '音频解码器优先级': 'Audio decoder priority',
   '例如 h264,hevc,av1（留空自动）': 'e.g. h264,hevc,av1 (empty = auto)',
   '例如 aac,opus,flac（留空自动）': 'e.g. aac,opus,flac (empty = auto)',
-  '对应 mpv 的 --vd，逗号分隔；对之后打开的文件生效':
-    'Maps to mpv --vd, comma-separated; applies to files opened afterwards',
-  '对应 mpv 的 --ad，逗号分隔；对之后打开的文件生效':
-    'Maps to mpv --ad, comma-separated; applies to files opened afterwards',
+  '对应 mpv 的 --vd，填写 mpv 内置解码器名称（逗号分隔），不是 DLL/EXE 路径；如需外置解码器请选择自带它的 mpv 内核':
+    'Maps to mpv --vd; comma-separated built-in decoder names, not DLL/EXE paths. For external decoders, choose an mpv core that includes them.',
+  '对应 mpv 的 --ad，填写 mpv 内置解码器名称（逗号分隔），不是 DLL/EXE 路径；对之后打开的文件生效':
+    'Maps to mpv --ad; comma-separated built-in decoder names, not DLL/EXE paths; applies to files opened afterwards.',
+  '渲染器驱动（mpv 内置，保存后自动应用）': 'Renderer driver (built into mpv, applied automatically)',
   '外部渲染器（保存后自动应用）': 'External renderer (applied automatically)',
   '视频输出驱动': 'Video output driver', '跟随「画面」页设置': 'Follow the Video page setting',
   'gpu-next（libplacebo，推荐）': 'gpu-next (libplacebo, recommended)',
   'gpu（着色器渲染）': 'gpu (shader renderer)', 'direct3d（Direct3D）': 'direct3d (Direct3D)',
+  '对应 mpv 的 --vo，由 mpv 内核内置实现，不能选择 madVR 等外部渲染器文件路径':
+    'Maps to mpv --vo, built into the mpv core; external renderer file paths such as madVR cannot be selected',
   '对应 mpv 的 --vo': 'Maps to mpv --vo', 'GPU 接口': 'GPU API',
   '对应 mpv 的 --gpu-api；切换接口会自动匹配可用的 GPU 上下文；若所选后端在当前显卡不可用请改回自动':
     'Maps to mpv --gpu-api; switching it selects a matching GPU context automatically. If the selected backend is unavailable on this GPU, switch back to Auto',
@@ -227,6 +237,8 @@ const EN = {
   '正在重新应用渲染器设置…': 'Reapplying renderer settings…',
   '当前渲染状态': 'Current renderer status',
   '正在读取…': 'Reading…',
+  '播放内核': 'Playback core', '随包 mpv': 'Bundled mpv', '内置': 'Built-in',
+  '内核状态': 'Core status', '渲染模式': 'Renderer mode', '硬件解码': 'Hardware decoding',
   '重新应用渲染器': 'Reapply renderer',
   '内核状态': 'mpv core', '已就绪': 'Ready', '重启中/未就绪': 'Restarting / not ready',
   '渲染模式': 'Render mode', '硬件解码': 'Hardware decoding',

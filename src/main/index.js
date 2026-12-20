@@ -1,7 +1,7 @@
 'use strict';
 /** MPC-Q 主进程。 */
 const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu, clipboard, nativeImage } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { MpvController, SUPPORTED_MEDIA, URL_RE, normalizeMediaSource } = require('./mpv-controller');
@@ -39,6 +39,7 @@ let lastPlaybackPaused = false; // 最近一次 pause 状态
 let pendingRestore = null; // {file,pos,paused}：mpv 重启后需要恢复的播放
 let pendingSeekAfterLoad = null; // file-loaded 后延迟执行的恢复 seek/pause
 let mpvRendererMode = 'configured'; // configured | safe | direct3d：当前尝试的启动渲染方案
+let mpvCoreFallback = false; // 外置 mpv 内核启动失败后，本次运行临时回退到随包内置内核
 let mpvRetryCount = 0; // 同一种渲染方案下连续自动重启次数（避免崩溃死循环）
 let mpvEverReady = false; // 本次 mpv 进程是否已经 ready 过
 let lastMpvStartAt = 0; // 本次 mpv 启动时间
@@ -125,16 +126,29 @@ function isMedia(arg) {
   return typeof arg === 'string' && !arg.startsWith('--') && !!normalizeMediaSource(arg);
 }
 
-function platformMpv() {
-  // 仅供测试：允许显式指定 mpv 可执行文件（例如验证 32 位外壳时借用另一架构的 mpv）。
-  if (process.env.MPCQ_MPV_EXE && fs.existsSync(process.env.MPCQ_MPV_EXE)) {
-    return process.env.MPCQ_MPV_EXE;
-  }
+function bundledMpv() {
   const arch = process.arch === 'ia32' ? 'ia32' : 'x64';
   const base = app.isPackaged
     ? path.join(process.resourcesPath, 'mpv')
     : path.join(__dirname, '..', '..', 'vendor', 'mpv', arch);
   return path.join(base, 'mpv.exe');
+}
+
+function configuredCorePath() {
+  try {
+    const p = config && config.get('external') && config.get('external').corePath;
+    return typeof p === 'string' ? p.trim() : '';
+  } catch (e) { return ''; }
+}
+
+function platformMpv() {
+  // 仅供测试：允许显式指定 mpv 可执行文件（例如验证 32 位外壳时借用另一架构的 mpv）。
+  if (process.env.MPCQ_MPV_EXE && fs.existsSync(process.env.MPCQ_MPV_EXE)) {
+    return process.env.MPCQ_MPV_EXE;
+  }
+  const custom = configuredCorePath();
+  if (!mpvCoreFallback && custom && fs.existsSync(custom) && /\.exe$/i.test(custom)) return custom;
+  return bundledMpv();
 }
 
 function hwndToString(handle) {
@@ -564,11 +578,21 @@ function startMpvInstance() {
 /** 供设置页与验收脚本读取的渲染器状态。 */
 function getRenderStatus() {
   const configured = buildStartupOptions('configured');
+  const bundled = bundledMpv();
+  const activeCore = platformMpv();
+  const customCore = configuredCorePath();
   return {
     ready: !!(mpv && mpv.ready),
     pid: mpv && mpv.proc ? mpv.proc.pid : null,
     mode: mpvRendererMode,
     fallback: mpvRendererMode !== 'configured',
+    core: {
+      path: activeCore,
+      bundled,
+      custom: !!customCore && !mpvCoreFallback && activeCore === customCore,
+      configuredPath: customCore,
+      fallback: mpvCoreFallback
+    },
     configured: { vo: configured.vo, gpuApi: configured.gpuApi, gpuContext: configured.gpuContext },
     active: mpvActiveStartup
       ? { vo: mpvActiveStartup.vo, gpuApi: mpvActiveStartup.gpuApi, gpuContext: mpvActiveStartup.gpuContext }
@@ -611,6 +635,8 @@ function queueMpvRestart(snapshot, mode) {
 function restartMpvForNewSettings(showToast) {
   if (!videoContainer) return Promise.resolve();
   pendingRestartToast = !!showToast;
+  // 用户手动重新应用或修改了内核/渲染设置：重新尝试已配置的外置内核。
+  mpvCoreFallback = false;
   return queueMpvRestart(capturePlaybackSnapshot(), 'configured');
 }
 
@@ -654,6 +680,16 @@ function handleUnexpectedMpvExit(controller) {
       to: { vo: 'direct3d', gpuApi: 'auto', gpuContext: 'auto' }
     });
     notifyUI('toast', { text: '兼容模式 GPU 初始化失败，已切换为 Direct3D 兼容渲染', ms: 4200 });
+    scheduleStart(180);
+    return;
+  }
+  if (quickFailure && mpvRendererMode === 'direct3d' && configuredCorePath() && !mpvCoreFallback) {
+    // 三种渲染模式在外置内核上都起不来：回退到随包内置内核，避免彻底无画面。
+    mpvCoreFallback = true;
+    mpvRendererMode = 'configured';
+    mpvRetryCount = 0;
+    pendingRestartToast = false;
+    notifyUI('toast', { text: '外置 mpv 内核启动失败，已临时回退为随包内置内核', ms: 4200 });
     scheduleStart(180);
     return;
   }
@@ -947,6 +983,28 @@ function queueExternalFiltersSync(external, audio) {
 /** 规整并校验 external 设置；返回错误文案，合法时返回 null。会就地清理首尾空白。 */
 function validateExternalSettings(candidate) {
   const ext = candidate.external || (candidate.external = {});
+  let corePath = ext.corePath === undefined || ext.corePath === null ? '' : ext.corePath;
+  if (typeof corePath !== 'string') return '外部 mpv 内核路径必须是文本';
+  corePath = corePath.replace(/^"|"$/g, '').trim();
+  if (/[\u0000-\u001f]/.test(corePath)) return '外部 mpv 内核路径包含非法控制字符';
+  if (corePath.length > 1000) return '外部 mpv 内核路径过长（最多 1000 个字符）';
+  if (corePath) {
+    if (!path.isAbsolute(corePath)) return '外部 mpv 内核路径必须是绝对路径';
+    if (!/\.exe$/i.test(corePath)) return '外部 mpv 内核必须是 .exe 文件';
+    let stat = null;
+    try { stat = fs.statSync(corePath); } catch (e) { return '找不到外部 mpv 内核文件：' + corePath; }
+    if (!stat.isFile()) return '外部 mpv 内核路径不是文件：' + corePath;
+    try {
+      const out = execFileSync(corePath, ['--no-config', '--version'], {
+        timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
+      });
+      if (!/mpv\b/i.test(out || '')) return '所选程序不是有效的 mpv 内核';
+    } catch (e) {
+      const msg = String((e && e.message) || e).split(/\r?\n/)[0].slice(0, 160);
+      return '无法运行外部 mpv 内核：' + msg;
+    }
+  }
+  ext.corePath = corePath;
   for (const key of ['videoFilters', 'audioFilters']) {
     let v = ext[key] === undefined || ext[key] === null ? '' : ext[key];
     if (typeof v !== 'string') return (key === 'videoFilters' ? '外部视频滤镜' : '外部音频滤镜') + '必须是文本';
@@ -1619,7 +1677,7 @@ function registerIpc() {
   const rendererFieldsChanged = (oldS, newS) => {
     const oldExt = (oldS && oldS.external) || {};
     const newExt = (newS && newS.external) || {};
-    return ['vo', 'gpuApi', 'gpuContext'].some(k => String(oldExt[k] || '') !== String(newExt[k] || ''))
+    return ['corePath', 'vo', 'gpuApi', 'gpuContext'].some(k => String(oldExt[k] || '') !== String(newExt[k] || ''))
       || String((oldS && oldS.video && oldS.video.vo) || '') !== String((newS && newS.video && newS.video.vo) || '');
   };
   ipcMain.handle('app:set-settings', async (_e, patch) => {
@@ -1735,6 +1793,26 @@ function registerIpc() {
   ipcMain.handle('app:choose-directory', async (_e, title) => {
     const res = await dialog.showOpenDialog(isAlive(mainWindow) ? mainWindow : undefined, {
       title: title || '选择目录', properties: ['openDirectory', 'createDirectory']
+    });
+    return res.canceled ? '' : res.filePaths[0];
+  });
+  ipcMain.handle('app:choose-file', async (_e, title, filters) => {
+    const safeFilters = Array.isArray(filters)
+      ? filters
+        .filter(x => x && typeof x.name === 'string' && Array.isArray(x.extensions))
+        .map(x => ({
+          name: x.name.slice(0, 80),
+          extensions: x.extensions
+            .filter(v => typeof v === 'string' && /^(\*|[A-Za-z0-9]{1,16})$/.test(v))
+            .slice(0, 10)
+        }))
+        .filter(x => x.extensions.length)
+        .slice(0, 10)
+      : [];
+    const res = await dialog.showOpenDialog(isAlive(mainWindow) ? mainWindow : undefined, {
+      title: typeof title === 'string' ? title.slice(0, 120) : '选择文件',
+      properties: ['openFile'],
+      filters: safeFilters.length ? safeFilters : undefined
     });
     return res.canceled ? '' : res.filePaths[0];
   });

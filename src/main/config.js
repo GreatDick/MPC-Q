@@ -78,6 +78,7 @@ const DEFAULT_SETTINGS = {
     rtspTransport: 'lavf'   // lavf(自动) | udp | tcp | http | udp_multicast
   },
   external: {
+    corePath: '',         // 可选：外置 mpv.exe 路径，留空使用随包内置内核
     videoFilters: '',     // 外部视频滤镜链（mpv vf 语法），如 lavfi=[hqdn3d=...]
     audioFilters: '',     // 外部音频滤镜链（mpv af 语法），与响度归一化自动组合
     videoDecoder: '',     // 自定义视频解码器优先级（mpv vd），如 h264,hevc,av1

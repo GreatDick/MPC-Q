@@ -99,8 +99,14 @@ const SECTIONS = {
   },
   external: {
     title: '扩展',
-    desc: '外部滤镜、解码器与渲染器（mpv 原生能力）。滤镜与解码器保存后立即生效；外部渲染器参数保存后会自动重启播放内核生效，如果所选后端在当前设备不可用会自动回退到兼容模式。注意：mpv 不支持加载 madVR 等 DirectShow 外部渲染器，这里可切换 mpv 的视频输出驱动与 GPU 后端（--vo / --gpu-api / --gpu-context）。',
+    desc: '外部滤镜、解码器与渲染器（mpv 原生能力）。注意：mpv 的解码器和渲染器是内核内置驱动/解码器名称，不是可单独选择的 .dll/.exe 路径，也不能加载 madVR、LAV 这类外部 DirectShow 组件；如需其它解码器或渲染器，请在下方选择自带它们的外置 mpv.exe 内核。滤镜与解码器保存后立即生效；渲染器与外置内核保存后会自动重启播放内核生效，不可用时自动回退。',
     groups: [
+      {
+        title: '外部播放内核（可选）',
+        rows: [
+          { key: 'external.corePath', label: '外置 mpv.exe 路径', type: 'path', filters: [{ name: 'mpv 可执行文件', extensions: ['exe'] }], placeholder: '留空使用随包内置 mpv', desc: '可选择现成的 mpv.exe 作为播放内核；保存前会运行 --version 校验，生效后热重启内核并保留当前文件与进度；外置内核启动失败会自动临时回退内置内核' }
+        ]
+      },
       {
         title: '外部滤镜',
         rows: [
@@ -109,16 +115,16 @@ const SECTIONS = {
         ]
       },
       {
-        title: '外部解码器',
+        title: '解码器优先级（mpv 内置）',
         rows: [
-          { key: 'external.videoDecoder', label: '视频解码器优先级', type: 'text', placeholder: '例如 h264,hevc,av1（留空自动）', desc: '对应 mpv 的 --vd，逗号分隔；对之后打开的文件生效' },
-          { key: 'external.audioDecoder', label: '音频解码器优先级', type: 'text', placeholder: '例如 aac,opus,flac（留空自动）', desc: '对应 mpv 的 --ad，逗号分隔；对之后打开的文件生效' }
+          { key: 'external.videoDecoder', label: '视频解码器优先级', type: 'text', placeholder: '例如 h264,hevc,av1（留空自动）', desc: '对应 mpv 的 --vd，填写 mpv 内置解码器名称（逗号分隔），不是 DLL/EXE 路径；如需外置解码器请选择自带它的 mpv 内核' },
+          { key: 'external.audioDecoder', label: '音频解码器优先级', type: 'text', placeholder: '例如 aac,opus,flac（留空自动）', desc: '对应 mpv 的 --ad，填写 mpv 内置解码器名称（逗号分隔），不是 DLL/EXE 路径；对之后打开的文件生效' }
         ]
       },
       {
-        title: '外部渲染器（保存后自动应用）',
+        title: '渲染器驱动（mpv 内置，保存后自动应用）',
         rows: [
-          { key: 'external.vo', label: '视频输出驱动', type: 'select', options: [['', '跟随「画面」页设置'], ['gpu-next', 'gpu-next（libplacebo，推荐）'], ['gpu', 'gpu（着色器渲染）'], ['direct3d', 'direct3d（Direct3D）']], desc: '对应 mpv 的 --vo' },
+          { key: 'external.vo', label: '视频输出驱动', type: 'select', options: [['', '跟随「画面」页设置'], ['gpu-next', 'gpu-next（libplacebo，推荐）'], ['gpu', 'gpu（着色器渲染）'], ['direct3d', 'direct3d（Direct3D）']], desc: '对应 mpv 的 --vo，由 mpv 内核内置实现，不能选择 madVR 等外部渲染器文件路径' },
           { key: 'external.gpuApi', label: 'GPU 接口', type: 'select', options: [['auto', '自动'], ['d3d11', 'Direct3D 11'], ['vulkan', 'Vulkan'], ['opengl', 'OpenGL']], desc: '对应 mpv 的 --gpu-api；切换接口会自动匹配可用的 GPU 上下文；若所选后端在当前显卡不可用请改回自动' },
           { key: 'external.gpuContext', label: 'GPU 上下文', type: 'select', options: [['auto', '自动'], ['d3d11', 'Direct3D 11'], ['winvk', 'Win32 Vulkan'], ['win', 'Win32 WGL'], ['displayvk', 'Vulkan Display']], desc: '对应 mpv 的 --gpu-context：Direct3D 11 配 d3d11，Vulkan 配 winvk，OpenGL 配 win' }
         ]
@@ -318,8 +324,15 @@ class SettingsPanel {
       if (String(activeHw).toLowerCase() === 'no') {
         warn = '<div class="renderer-warning">当前实际在软件解码（CPU）。若已把「硬件解码」设为自动仍显示 no，通常是当前显卡/驱动不支持该视频格式，或设备处于无独立 GPU 的远程桌面/虚拟机环境；若系统只提供 Microsoft Basic Render Driver（WARP 软件适配器），即使选择 gpu-next/gpu，画面也仍由 CPU 软件渲染。</div>';
       }
+      const core = st && st.core ? st.core : null;
+      const coreText = core
+        ? (core.custom
+          ? `外置：${core.path}`
+          : (core.fallback ? `内置（配置的外置内核启动失败，已临时回退）` : `内置：${core.path || '随包 mpv'}`))
+        : '内置';
       host.innerHTML = `
         <div class="renderer-status-row"><span class="renderer-status-label">内核状态</span><span class="renderer-status-value">${st && st.ready ? '已就绪' : '重启中/未就绪'}</span></div>
+        <div class="renderer-status-row"><span class="renderer-status-label">播放内核</span><span class="renderer-status-value">${escHtml(coreText)}</span></div>
         <div class="renderer-status-row"><span class="renderer-status-label">渲染模式</span><span class="renderer-status-value">${escHtml(modeText)}</span></div>
         <div class="renderer-status-row"><span class="renderer-status-label">硬件解码</span><span class="renderer-status-value">${escHtml(hwText)}</span></div>
         ${warn}`;
@@ -355,6 +368,9 @@ class SettingsPanel {
       case 'textarea':
         control = `<textarea data-key="${row.key}" rows="2" spellcheck="false" placeholder="${escAttr(row.placeholder || 'Referer: https://example.com/\nX-Token: abc')}">${escHtml(value || '')}</textarea>`;
         break;
+      case 'path':
+        control = `<div class="path-field"><input type="text" data-key="${row.key}" value="${escAttr(value || '')}" placeholder="${escAttr(row.placeholder || '')}" spellcheck="false"><button type="button" class="mini-btn path-browse-btn" data-browse="${row.key}">选择…</button></div>`;
+        break;
       default:
         control = `<input type="text" data-key="${row.key}" value="${escAttr(value !== undefined && value !== null ? value : '')}"${row.placeholder ? ` placeholder="${escAttr(row.placeholder)}"` : ''}>`;
     }
@@ -363,6 +379,20 @@ class SettingsPanel {
 
   bindRows(groups) {
     const rows = groups.flatMap(g => g.rows);
+    this.body.querySelectorAll('.path-browse-btn').forEach(btn => {
+      const row = rows.find(r => r.key === btn.dataset.browse);
+      if (!row || !this.api.chooseFile) return;
+      btn.addEventListener('click', async e => {
+        e.preventDefault();
+        const picked = await this.api.chooseFile(row.label, row.filters || []);
+        if (!picked) return;
+        const input = this.body.querySelector(`input[data-key="${row.key}"]`);
+        if (!input) return;
+        input.value = picked;
+        this.set(this.settings, row.key, picked);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    });
     this.body.querySelectorAll('[data-key]').forEach(el => {
       const row = rows.find(r => r.key === el.dataset.key);
       if (!row) return;
