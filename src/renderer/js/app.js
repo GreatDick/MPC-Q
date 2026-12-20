@@ -61,6 +61,8 @@
   // ---------- 播放列表 ----------
   document.getElementById('btn-playlist').addEventListener('click', togglePlaylist);
   document.getElementById('btn-settings').addEventListener('click', () => api.settingsOpen());
+  const btnNas = document.getElementById('btn-nas');
+  if (btnNas) btnNas.addEventListener('click', () => api.nasOpen());
 
   // 列表项的渲染与交互统一由 panels.js 负责（面板打开时），这里只更新数量并在面板打开时转发新列表。
   player.onPlaylistChange = (list) => {
@@ -119,6 +121,7 @@
     if (action === 'open-folder') openDialog(true);
     if (action === 'open-url') openUrlDialog(false);
     if (action === 'open-url-append') openUrlDialog(true);
+    if (action === 'nas-open') api.nasOpen();
     if (action === 'toggle-pause') player.togglePause();
     if (action === 'next') api.playlistStep(1);
     if (action === 'prev') api.playlistStep(-1);

@@ -8,12 +8,15 @@ const { MpvController, SUPPORTED_MEDIA, URL_RE, normalizeMediaSource } = require
 const { ConfigManager, DATA_DIR } = require('./config');
 const { VideoContainer, cursorScreenPos } = require('./win32');
 const updater = require('./updater');
+const nas = require('./nas');
 
 const isDev = process.argv.includes('--dev');
 let mainWindow = null;
 let overlayWindow = null;
 let settingsWindow = null;
 let urlWindow = null; // 「打开网络地址」对话框
+let nasWindow = null; // 「网络存储（NAS / WebDAV）」浏览窗口
+let nasLastState = { id: '', path: '' }; // 本次运行期间最近浏览的存储与路径（重开窗口时恢复）
 let videoContainer = null;
 let mpv = null;
 let config = null;
@@ -175,6 +178,7 @@ function createWindow() {
     // 主窗口关闭时一并关闭子窗口（设置 / 网络地址）；否则它们会让应用残留在后台不退出。
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
     if (urlWindow && !urlWindow.isDestroyed()) urlWindow.close();
+    if (nasWindow && !nasWindow.isDestroyed()) nasWindow.close();
   });
   mainWindow.on('closed', () => { mainWindow = null; });
 
@@ -301,6 +305,72 @@ function openUrlWindow(append = false) {
 function closeUrlWindow() {
   if (urlWindow && !urlWindow.isDestroyed()) urlWindow.close();
   return true;
+}
+
+/** 网络存储（NAS / WebDAV）浏览窗口：独立深色无边框普通窗口，不遮挡主窗口视频。 */
+function openNasWindow() {
+  if (isAlive(nasWindow)) {
+    nasWindow.show();
+    nasWindow.focus();
+    return true;
+  }
+  const parent = isAlive(mainWindow) ? mainWindow.getBounds() : null;
+  const work = (parent ? screen.getDisplayMatching(parent) : screen.getPrimaryDisplay()).workArea;
+  const width = Math.min(900, work.width - 40);
+  const height = Math.min(640, work.height - 40);
+  const bx = parent ? Math.round(parent.x + (parent.width - width) / 2) : Math.round(work.x + (work.width - width) / 2);
+  const by = parent ? Math.round(parent.y + (parent.height - height) / 2) : Math.round(work.y + (work.height - height) / 2);
+  nasWindow = new BrowserWindow({
+    width,
+    height,
+    x: Math.min(Math.max(work.x, bx), work.x + work.width - width),
+    y: Math.min(Math.max(work.y, by), work.y + work.height - height),
+    minWidth: 720,
+    minHeight: 500,
+    title: '网络存储 — MPC-Q',
+    backgroundColor: '#101015',
+    show: false,
+    frame: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  hardenNavigation(nasWindow);
+  nasWindow.loadFile(path.join(__dirname, '..', 'renderer', 'nas.html'));
+  nasWindow.once('ready-to-show', () => {
+    if (!nasWindow || nasWindow.isDestroyed()) return;
+    nasWindow.setMenuBarVisibility(false);
+    nasWindow.show();
+    nasWindow.focus();
+  });
+  nasWindow.on('closed', () => {
+    nasWindow = null;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+  });
+  return true;
+}
+
+function closeNasWindow() {
+  if (isAlive(nasWindow)) nasWindow.close();
+  return true;
+}
+
+/** 播放地址对应的显示标题：WebDAV 代理地址解码后的文件名，或本地/UNC 路径文件名。 */
+function titleForPath(p) {
+  if (!p) return 'MPC-Q';
+  if (nas.isNasProxyUrl(p)) {
+    try {
+      const base = path.posix.basename(new URL(p).pathname);
+      return decodeURIComponent(base) || 'MPC-Q';
+    } catch (e) { return 'MPC-Q'; }
+  }
+  try {
+    const base = path.basename(p);
+    return base || 'MPC-Q';
+  } catch (e) { return 'MPC-Q'; }
 }
 
 function recentUrls() {
@@ -456,7 +526,8 @@ function bindMpvEvents() {
     mpv.getProperty('path').then(p => {
       currentFile = p || '';
       stoppedByUser = false;
-      if (currentFile) config.addRecentFile(currentFile);
+      // 网络存储（WebDAV 本机代理 / SMB UNC）的临时地址不写入最近播放，避免重启后失效或泄露路径。
+      if (currentFile && !nas.isNasUrl(currentFile)) config.addRecentFile(currentFile);
       notifyUI('file-loaded', { path: currentFile });
       updateTitle();
       // 兜底：若 mpv 仍按片尾位置续播（例如退出时又写回了记录），
@@ -491,7 +562,7 @@ function bindMpvEvents() {
 
 function updateTitle() {
   if (!mainWindow) return;
-  const title = path.basename(currentFile || 'MPC-Q');
+  const title = titleForPath(currentFile);
   mainWindow.setTitle(`${title} — MPC-Q`);
 }
 
@@ -1249,7 +1320,57 @@ function registerIpc() {
     if (settingsWindow && !settingsWindow.isDestroyed()) {
       settingsWindow.webContents.send('language:changed', value);
     }
+    if (nasWindow && !nasWindow.isDestroyed()) {
+      nasWindow.webContents.send('language:changed', value);
+    }
     return value;
+  });
+
+  // ---- 网络存储（NAS / WebDAV） ----
+  ipcMain.handle('nas:open', () => openNasWindow());
+  ipcMain.handle('nas:close', () => closeNasWindow());
+  ipcMain.handle('nas:session', () => ({ id: nasLastState.id || '', path: nasLastState.path || '' }));
+  ipcMain.handle('nas:list', () => nas.listConnections());
+  ipcMain.handle('nas:save', (_e, input) => {
+    try { return { ok: true, connection: nas.saveConnection(input) }; }
+    catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+  });
+  ipcMain.handle('nas:delete', (_e, id) => {
+    try { nas.deleteConnection(String(id || '')); return { ok: true }; }
+    catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+  });
+  ipcMain.handle('nas:test', async (_e, input) => {
+    try { return await nas.testConnection(input); }
+    catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+  });
+  ipcMain.handle('nas:browse', async (_e, id, relPath) => {
+    try {
+      const result = await nas.browse(String(id || ''), relPath || '');
+      nasLastState = { id: String(id || ''), path: result.path || '' };
+      return result;
+    } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+  });
+  ipcMain.handle('nas:play', async (_e, id, relPath, append) => {
+    try {
+      const target = await nas.resolvePlay(String(id || ''), relPath || '');
+      if (append) appendFiles([target.url]);
+      else {
+        openFiles([target.url]);
+        if (isAlive(mainWindow)) { mainWindow.show(); mainWindow.focus(); }
+      }
+      return { ok: true, title: target.title, type: target.type };
+    } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+  });
+  ipcMain.handle('nas:play-folder', async (_e, id, relPath, append) => {
+    try {
+      const result = await nas.resolveFolder(String(id || ''), relPath || '');
+      if (append) appendFiles(result.urls);
+      else {
+        openFiles(result.urls);
+        if (isAlive(mainWindow)) { mainWindow.show(); mainWindow.focus(); }
+      }
+      return { ok: true, count: result.count };
+    } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
   });
   // 面板全部改在主窗口内渲染，不再有置顶浮层窗口。
   ipcMain.handle('app:overlay-show', (_e, kind, payload) => {
@@ -1301,6 +1422,7 @@ function buildMenu() {
       submenu: [
         { label: '打开文件…', click: send('open') },
         { label: '打开网络地址…', click: send('open-url') },
+        { label: '网络存储 (NAS)…', click: send('nas-open') },
         { label: '添加到播放列表…', click: send('open-folder') },
         { type: 'separator' },
         { label: '退出', click: () => app.quit() }
@@ -1384,6 +1506,7 @@ app.on('before-quit', event => {
   const remember = config ? config.get('playback').rememberPos !== false : true;
   if (!mpv || !mpv.proc || mpv.proc.exitCode !== null || !mpv.connected) {
     if (videoContainer) videoContainer.destroy();
+    nas.closeProxy();
     launchUpdateHelper();
     return;
   }
@@ -1391,6 +1514,7 @@ app.on('before-quit', event => {
   quitting = true;
   mpv.quit(remember).finally(() => {
     if (videoContainer) videoContainer.destroy();
+    nas.closeProxy();
     // 有已暂存的更新时，拉起独立 helper 等进程退出后替换文件并重启。
     launchUpdateHelper();
     app.exit();

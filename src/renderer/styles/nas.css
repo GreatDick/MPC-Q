@@ -1,0 +1,175 @@
+/* 网络存储（NAS / WebDAV）窗口样式，复用 main.css 中的颜色变量与基础重置 */
+html, body.nas-body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: var(--bg); color: var(--fg);
+}
+#nas-app { display: flex; flex-direction: column; width: 100%; height: 100%; }
+
+.nas-titlebar {
+  height: 46px; flex: 0 0 46px;
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 10px 0 16px;
+  background: linear-gradient(180deg, #17171e, #131319);
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+}
+.nas-brand { display: flex; align-items: center; gap: 8px; color: var(--accent); font-weight: 700; letter-spacing: .3px; }
+.nas-brand svg { filter: drop-shadow(0 0 8px rgba(124, 108, 255, .45)); }
+.nas-brand span { color: var(--fg); }
+.nas-badge {
+  font-style: normal; font-size: 10px; font-weight: 600; letter-spacing: .4px;
+  color: var(--accent); background: var(--accent-soft); border: 1px solid rgba(124, 108, 255, .25);
+  padding: 1px 7px; border-radius: 999px;
+}
+.nas-title-sub { flex: 1; text-align: center; color: var(--fg-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nas-close { -webkit-app-region: no-drag; }
+.nas-close:hover { background: #e81123; color: #fff; }
+
+.nas-main { flex: 1 1 auto; display: flex; min-height: 0; }
+
+/* 左侧已保存存储列表 */
+.nas-side {
+  width: 236px; flex: 0 0 236px;
+  display: flex; flex-direction: column; min-height: 0;
+  background: #121218; border-right: 1px solid var(--border);
+}
+.nas-side-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 12px 10px 16px; color: var(--fg-dim); font-size: 12px; letter-spacing: .3px;
+}
+.nas-conn-list { flex: 1 1 auto; overflow-y: auto; padding: 2px 8px 10px; }
+.nas-conn-empty { padding: 14px 10px; color: var(--fg-faint); font-size: 12px; line-height: 1.7; }
+.nas-conn {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 8px 8px 10px; border-radius: 8px; margin-bottom: 4px;
+  border: 1px solid transparent; cursor: pointer; position: relative;
+}
+.nas-conn:hover { background: var(--bg-hover); }
+.nas-conn.active { background: var(--accent-soft); border-color: rgba(124, 108, 255, .32); }
+.nas-conn-ico { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 7px; display: grid; place-items: center; background: var(--bg-3); color: var(--fg-dim); }
+.nas-conn.active .nas-conn-ico { color: var(--accent); background: rgba(124, 108, 255, .18); }
+.nas-conn-ico svg { width: 15px; height: 15px; }
+.nas-conn-text { flex: 1; min-width: 0; }
+.nas-conn-name { font-size: 13px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nas-conn-sub { font-size: 10.5px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.nas-conn-edit {
+  width: 24px; height: 24px; flex: 0 0 24px; border-radius: 6px; color: var(--fg-dim);
+  display: grid; place-items: center; opacity: 0; transition: opacity .12s, background .12s;
+}
+.nas-conn:hover .nas-conn-edit, .nas-conn.active .nas-conn-edit { opacity: 1; }
+.nas-conn-edit:hover { background: var(--bg-3); color: var(--fg); }
+.nas-conn-edit svg { width: 13px; height: 13px; }
+.nas-side-foot { padding: 10px 14px 12px; border-top: 1px solid var(--border); color: var(--fg-faint); font-size: 10.5px; line-height: 1.5; }
+
+/* 右侧内容区 */
+.nas-content { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+
+.nas-toolbar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 10px 14px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+}
+.nas-crumbs {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px;
+  overflow-x: auto; white-space: nowrap; padding: 0 4px;
+  scrollbar-width: none;
+}
+.nas-crumbs::-webkit-scrollbar { display: none; }
+.nas-crumb {
+  padding: 4px 7px; border-radius: 6px; color: var(--fg-dim); font-size: 12.5px;
+  max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 0 auto;
+}
+.nas-crumb:hover { background: var(--bg-hover); color: var(--fg); }
+.nas-crumb.current { color: var(--fg); font-weight: 600; }
+.nas-crumb-sep { color: var(--fg-faint); font-size: 11px; flex: 0 0 auto; user-select: none; }
+
+.nas-btn {
+  display: inline-flex; align-items: center; gap: 5px; justify-content: center;
+  padding: 6px 11px; border-radius: 7px; font-size: 12px; white-space: nowrap;
+  background: var(--bg-3); border: 1px solid var(--border); color: var(--fg-dim);
+  transition: background .12s, color .12s, border-color .12s, opacity .12s;
+}
+.nas-btn:hover { background: var(--bg-hover); color: var(--fg); border-color: rgba(255, 255, 255, .14); }
+.nas-btn:disabled { opacity: .4; cursor: default; }
+.nas-btn:disabled:hover { background: var(--bg-3); color: var(--fg-dim); border-color: var(--border); }
+.nas-btn.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+.nas-btn.primary:hover { background: var(--accent-hover); color: #fff; }
+.nas-btn.danger { color: var(--danger); border-color: rgba(255, 92, 114, .3); }
+.nas-btn.danger:hover { background: rgba(255, 92, 114, .14); color: var(--danger); }
+.nas-btn.icon-only { padding: 6px 8px; }
+.nas-btn svg { width: 13px; height: 13px; }
+
+.nas-list { flex: 1 1 auto; overflow-y: auto; padding: 6px 8px 14px; }
+.nas-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent;
+}
+.nas-row:hover { background: var(--bg-hover); }
+.nas-row.dir:active, .nas-row:active { background: var(--bg-3); }
+.nas-row-ico { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 7px; display: grid; place-items: center; background: var(--bg-3); color: var(--fg-dim); }
+.nas-row-ico svg { width: 16px; height: 16px; }
+.nas-row.dir .nas-row-ico { color: #f0b24a; background: rgba(240, 178, 74, .12); }
+.nas-row.video .nas-row-ico { color: var(--accent); background: rgba(124, 108, 255, .13); }
+.nas-row.audio .nas-row-ico { color: #4fd18b; background: rgba(79, 209, 139, .12); }
+.nas-row-text { flex: 1; min-width: 0; }
+.nas-row-name { font-size: 13px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nas-row-meta { font-size: 11px; color: var(--fg-faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nas-row-size { flex: 0 0 auto; font-size: 11.5px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.nas-row-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; opacity: 0; transition: opacity .12s; }
+.nas-row:hover .nas-row-actions, .nas-row:focus-within .nas-row-actions { opacity: 1; }
+.nas-row-act {
+  width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center;
+  color: var(--fg-dim); background: var(--bg-3); border: 1px solid var(--border);
+}
+.nas-row-act:hover { color: var(--accent); background: var(--accent-soft); border-color: rgba(124, 108, 255, .35); }
+.nas-row-act svg { width: 13px; height: 13px; }
+
+.nas-tip { padding: 8px 16px 10px; color: var(--fg-faint); font-size: 11px; border-top: 1px solid var(--border); flex: 0 0 auto; }
+
+.nas-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 30px; text-align: center; color: var(--fg-dim); }
+.nas-state svg { width: 42px; height: 42px; color: var(--fg-faint); opacity: .8; }
+.nas-state-title { font-size: 14px; color: var(--fg); font-weight: 600; }
+.nas-state-text { font-size: 12px; color: var(--fg-faint); line-height: 1.7; max-width: 420px; }
+.nas-state .nas-btn { margin-top: 6px; }
+.nas-error-box {
+  margin: 18px; padding: 14px 16px; border-radius: 10px;
+  background: rgba(255, 92, 114, .08); border: 1px solid rgba(255, 92, 114, .25);
+  color: #ffb3be; font-size: 12.5px; line-height: 1.7; display: flex; flex-direction: column; gap: 10px; align-items: flex-start;
+}
+.nas-spinner {
+  width: 22px; height: 22px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, .12); border-top-color: var(--accent);
+  animation: nas-spin .8s linear infinite;
+}
+@keyframes nas-spin { to { transform: rotate(360deg); } }
+
+/* 新建 / 编辑表单 */
+.nas-form-wrap { flex: 1; overflow-y: auto; padding: 18px 26px 24px; }
+.nas-form { max-width: 600px; margin: 0 auto; }
+.nas-form-title { font-size: 15px; font-weight: 600; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; }
+.nas-form-title .nas-badge { margin-left: 2px; }
+.nas-field { margin-bottom: 14px; }
+.nas-field > label { display: block; font-size: 12px; color: var(--fg-dim); margin-bottom: 6px; }
+.nas-field .nas-hint { font-size: 11px; color: var(--fg-faint); margin-top: 5px; line-height: 1.5; }
+.nas-input, .nas-select {
+  width: 100%; padding: 9px 11px; border-radius: 8px;
+  background: var(--bg-3); border: 1px solid var(--border); color: var(--fg);
+  font-size: 13px; outline: none; user-select: text; -webkit-user-select: text;
+  transition: border-color .12s, background .12s;
+}
+.nas-input::placeholder { color: var(--fg-faint); }
+.nas-input:focus, .nas-select:focus { border-color: var(--accent); background: #20202a; }
+.nas-input:-webkit-autofill { -webkit-text-fill-color: var(--fg); transition: background-color 9999s ease-in-out 0s; }
+.nas-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.nas-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-dim); cursor: pointer; margin-bottom: 12px; user-select: none; }
+.nas-check input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+.nas-seg { display: inline-flex; background: var(--bg-3); border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; }
+.nas-seg button { padding: 6px 16px; border-radius: 6px; font-size: 12.5px; color: var(--fg-dim); }
+.nas-seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+.nas-form-actions { display: flex; align-items: center; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+.nas-form-actions .spacer { flex: 1; }
+.nas-form-msg { margin-top: 14px; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.6; word-break: break-word; user-select: text; -webkit-user-select: text; }
+.nas-form-msg.ok { background: rgba(79, 209, 139, .1); border: 1px solid rgba(79, 209, 139, .28); color: #8fe7b6; }
+.nas-form-msg.err { background: rgba(255, 92, 114, .09); border: 1px solid rgba(255, 92, 114, .28); color: #ffb3be; }
+.nas-form-msg.info { background: var(--accent-soft); border: 1px solid rgba(124, 108, 255, .28); color: #cbc4ff; }
+
+#nas-toast { bottom: 18px; max-width: 78%; text-align: center; }

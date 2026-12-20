@@ -142,7 +142,10 @@
     const items = Array.isArray(list) ? list : [];
     plItems.innerHTML = items.map((item, i) => {
       const raw = String(item.filename || item.name || '');
-      const base = raw.split(/[\\/]/).pop() || raw || `项目 ${i + 1}`;
+      let base = raw.split(/[\\/]/).pop() || raw || `项目 ${i + 1}`;
+      if (/^https?:\/\//i.test(raw)) {
+        try { base = decodeURIComponent(base); } catch (e) { /* 保留原样 */ }
+      }
       const name = item.title || base;
       const isCurrent = !!(item.playing || item.current);
       return `<li data-index="${i}" class="${isCurrent ? 'current' : ''}">

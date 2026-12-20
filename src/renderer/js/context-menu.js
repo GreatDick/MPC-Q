@@ -87,6 +87,7 @@ class ContextMenu {
       this.sub('文件', [
         this.item('打开文件…\tCtrl+O', 'open'),
         this.item('打开网络地址…\tCtrl+U', 'open-url'),
+        this.item('网络存储 (NAS)…', 'nas-open'),
         this.item('添加网络地址到列表…\tCtrl+Shift+U', 'open-url-append'),
         this.item('添加文件到播放列表…\tCtrl+Shift+O', 'open-folder'),
         this.item('重新播放最近视频', 'replay-recent'),
@@ -216,6 +217,7 @@ class ContextMenu {
     if (id === 'open-folder') return this.h.openDialog(true);
     if (id === 'open-url') return this.h.openUrlDialog(false);
     if (id === 'open-url-append') return this.h.openUrlDialog(true);
+    if (id === 'nas-open') return api.nasOpen();
     if (id === 'playlist-toggle') return this.h.togglePlaylist();
     if (id === 'media-info') { if (this.h.showMediaInfo) return this.h.showMediaInfo(); return; }
     if (id === 'show-in-folder') {

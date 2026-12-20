@@ -90,6 +90,18 @@ contextBridge.exposeInMainWorld('mpcq', {
   onSettingsToast: (cb) => ipcRenderer.on('settings:toast', (_e, text) => cb(text)),
   onLanguageChanged: (cb) => ipcRenderer.on('language:changed', (_e, lang) => cb(lang)),
 
+  // 网络存储（NAS / WebDAV）
+  nasOpen: () => ipcRenderer.invoke('nas:open'),
+  nasClose: () => ipcRenderer.invoke('nas:close'),
+  nasSession: () => ipcRenderer.invoke('nas:session'),
+  nasList: () => ipcRenderer.invoke('nas:list'),
+  nasSave: (entry) => ipcRenderer.invoke('nas:save', entry),
+  nasDelete: (id) => ipcRenderer.invoke('nas:delete', id),
+  nasTest: (entry) => ipcRenderer.invoke('nas:test', entry),
+  nasBrowse: (id, p) => ipcRenderer.invoke('nas:browse', id, p || ''),
+  nasPlay: (id, p, append) => ipcRenderer.invoke('nas:play', id, p || '', !!append),
+  nasPlayFolder: (id, p, append) => ipcRenderer.invoke('nas:play-folder', id, p || '', !!append),
+
   // 事件
   onMpvEvent: (cb) => ipcRenderer.on('mpv-event', (_e, type, data) => cb(type, data)),
   onContextMenu: (cb) => ipcRenderer.on('mpv-event', (_e, type, data) => {
