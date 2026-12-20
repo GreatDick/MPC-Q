@@ -24,7 +24,7 @@ const SECTIONS = {
       {
         title: '播放行为',
         rows: [
-          { key: 'playback.autoplayNext', label: '自动播放下一项', type: 'toggle', desc: '关闭后播放结束停在当前文件' },
+          { key: 'playback.autoplayNext', label: '自动播放下一项', type: 'toggle', desc: '开启后播完自动接下一项；单文件打开时自动按同目录自然排序播放下一集。关闭后播完停在当前文件' },
           { key: 'playback.loopMode', label: '循环模式', type: 'select', options: [['off', '不循环'], ['all', '列表循环'], ['one', '单文件循环']], desc: '与右键菜单中的循环模式同步' },
           { key: 'playback.keepOpen', label: '播放结束后保持画面', type: 'toggle', desc: '对应 mpv 的 keep-open' },
           { key: 'playback.rememberPos', label: '记忆播放进度', type: 'toggle', desc: '下次打开同一文件自动从上次位置继续播放' }
@@ -47,8 +47,8 @@ const SECTIONS = {
       {
         title: '解码',
         rows: [
-          { key: 'video.hwdec', label: '硬件解码', type: 'select', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['d3d11va', 'D3D11VA'], ['nvdec', 'NVDEC'], ['cuda', 'CUDA']] },
-          { key: 'video.vo', label: '视频输出', type: 'select', options: [['gpu-next', 'gpu-next（推荐）'], ['gpu', 'gpu'], ['d3d11', 'd3d11']] },
+          { key: 'video.hwdec', label: '硬件解码', type: 'select', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['auto-copy', '自动（拷贝回内存）'], ['d3d11va', 'D3D11VA'], ['d3d11va-copy', 'D3D11VA（拷贝）'], ['dxva2', 'DXVA2'], ['nvdec', 'NVDEC'], ['nvdec-copy', 'NVDEC（拷贝）'], ['cuda', 'CUDA']] },
+          { key: 'video.vo', label: '视频输出', type: 'select', options: [['gpu-next', 'gpu-next（推荐）'], ['gpu', 'gpu'], ['direct3d', 'direct3d']], desc: '修改后需重启播放器；更多后端与 GPU 选项见「扩展」页' },
           { key: 'video.keepaspect', label: '保持宽高比', type: 'toggle' }
         ]
       },
@@ -93,6 +93,34 @@ const SECTIONS = {
           { key: 'subtitle.fontSize', label: '字幕字号', type: 'range', min: 12, max: 96, step: 1 },
           { key: 'subtitle.color', label: '字幕颜色', type: 'color' },
           { key: 'subtitle.borderColor', label: '描边颜色', type: 'color' }
+        ]
+      }
+    ]
+  },
+  external: {
+    title: '扩展',
+    desc: '外部滤镜、解码器与渲染器（mpv 原生能力）。滤镜与解码器保存后立即生效，外部渲染器参数在重启播放器后生效。注意：mpv 不支持加载 madVR 等 DirectShow 外部渲染器，这里可切换 mpv 的视频输出驱动与 GPU 后端（--vo / --gpu-api / --gpu-context）。',
+    groups: [
+      {
+        title: '外部滤镜',
+        rows: [
+          { key: 'external.videoFilters', label: '视频滤镜链', type: 'textarea', placeholder: '例如 lavfi=[hqdn3d=1.5:1.5:6:6] 或 @deband:lavfi=[gradfun=1.2]', desc: 'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜' },
+          { key: 'external.audioFilters', label: '音频滤镜链', type: 'textarea', placeholder: '例如 lavfi=[equalizer=f=100:t=h:width=200:g=-6]', desc: 'mpv af 语法；与「响度归一化」自动组合，保存后立即生效' }
+        ]
+      },
+      {
+        title: '外部解码器',
+        rows: [
+          { key: 'external.videoDecoder', label: '视频解码器优先级', type: 'text', placeholder: '例如 h264,hevc,av1（留空自动）', desc: '对应 mpv 的 --vd，逗号分隔；对之后打开的文件生效' },
+          { key: 'external.audioDecoder', label: '音频解码器优先级', type: 'text', placeholder: '例如 aac,opus,flac（留空自动）', desc: '对应 mpv 的 --ad，逗号分隔；对之后打开的文件生效' }
+        ]
+      },
+      {
+        title: '外部渲染器（重启播放器后生效）',
+        rows: [
+          { key: 'external.vo', label: '视频输出驱动', type: 'select', options: [['', '跟随「画面」页设置'], ['gpu-next', 'gpu-next（libplacebo，推荐）'], ['gpu', 'gpu（着色器渲染）'], ['direct3d', 'direct3d（Direct3D）']], desc: '对应 mpv 的 --vo' },
+          { key: 'external.gpuApi', label: 'GPU 接口', type: 'select', options: [['auto', '自动'], ['d3d11', 'Direct3D 11'], ['vulkan', 'Vulkan'], ['opengl', 'OpenGL']], desc: '对应 mpv 的 --gpu-api；切换接口会自动匹配可用的 GPU 上下文；若所选后端在当前显卡不可用请改回自动' },
+          { key: 'external.gpuContext', label: 'GPU 上下文', type: 'select', options: [['auto', '自动'], ['d3d11', 'Direct3D 11'], ['winvk', 'Win32 Vulkan'], ['win', 'Win32 WGL'], ['displayvk', 'Vulkan Display']], desc: '对应 mpv 的 --gpu-context：Direct3D 11 配 d3d11，Vulkan 配 winvk，OpenGL 配 win' }
         ]
       }
     ]
@@ -263,10 +291,10 @@ class SettingsPanel {
         control = `<input type="text" data-key="${row.key}" value="${value || ''}" placeholder="#RRGGBB">`;
         break;
       case 'textarea':
-        control = `<textarea data-key="${row.key}" rows="4" spellcheck="false" placeholder="Referer: https://example.com/\nX-Token: abc">${escHtml(value || '')}</textarea>`;
+        control = `<textarea data-key="${row.key}" rows="2" spellcheck="false" placeholder="${escAttr(row.placeholder || 'Referer: https://example.com/\nX-Token: abc')}">${escHtml(value || '')}</textarea>`;
         break;
       default:
-        control = `<input type="text" data-key="${row.key}" value="${value !== undefined ? value : ''}">`;
+        control = `<input type="text" data-key="${row.key}" value="${escAttr(value !== undefined && value !== null ? value : '')}"${row.placeholder ? ` placeholder="${escAttr(row.placeholder)}"` : ''}>`;
     }
     return `<div class="setting-row"><div class="setting-label"><span class="name">${row.label}</span>${row.desc ? `<span class="desc">${row.desc}</span>` : ''}</div><div class="setting-control">${control}</div></div>`;
   }
@@ -296,6 +324,22 @@ class SettingsPanel {
             // 语言选项必须真正生效：立即预览并写入配置，不能只是个假选项。
             if (row.key === 'general.language' && this.api.previewLanguage) {
               this.api.previewLanguage(v);
+            }
+            // GPU 接口与上下文必须匹配，否则 mpv 启动时无法创建视频输出：这里自动切到对应上下文。
+            if (row.key === 'external.gpuApi') {
+              const ctxMap = { auto: 'auto', d3d11: 'd3d11', vulkan: 'winvk', opengl: 'win' };
+              const ctxVal = ctxMap[v] || 'auto';
+              this.set(this.settings, 'external.gpuContext', ctxVal);
+              const ctxDd = this.body.querySelector('.dd[data-key="external.gpuContext"]');
+              if (ctxDd) {
+                const ctxBtn = ctxDd.querySelector('.dd-value');
+                const ctxOpt = Array.from(ctxDd.querySelectorAll('.dd-list button[data-value]')).find(b => b.dataset.value === ctxVal);
+                if (ctxBtn && ctxOpt) {
+                  ctxBtn.innerHTML = `${escHtml(ctxOpt.textContent)}<span class="dd-arrow">▾</span>`;
+                  ctxBtn.dataset.value = ctxVal;
+                }
+                ctxDd.querySelectorAll('.dd-list button').forEach(b => b.classList.toggle('selected', b.dataset.value === ctxVal));
+              }
             }
             this.applyAccent();
           });
@@ -569,17 +613,26 @@ class SettingsPanel {
   async save() {
     // 高级页（mpv.conf / input.conf / 目录等）的编辑无论当前停留在哪一页，保存时都要落盘。
     if (this.current === 'advanced') this.captureAdvancedDraft();
-    if (this.advDraft) {
-      const d = this.advDraft;
-      await this.api.setMpvConf(d.mpvConf);
-      await this.api.setInputConf(d.inputConf);
-      const adv = this.settings.advanced || (this.settings.advanced = {});
-      adv.screenshotDir = String(d.screenshotDir || '').trim();
-      adv.extraArgs = String(d.extraArgs || '').trim();
-      adv.mpvConfigDir = String(d.mpvConfigDir || '').trim();
-      adv.useSystemMpvConfig = !!d.useSystemMpvConfig;
+    try {
+      if (this.advDraft) {
+        const d = this.advDraft;
+        await this.api.setMpvConf(d.mpvConf);
+        await this.api.setInputConf(d.inputConf);
+        const adv = this.settings.advanced || (this.settings.advanced = {});
+        adv.screenshotDir = String(d.screenshotDir || '').trim();
+        adv.extraArgs = String(d.extraArgs || '').trim();
+        adv.mpvConfigDir = String(d.mpvConfigDir || '').trim();
+        adv.useSystemMpvConfig = !!d.useSystemMpvConfig;
+      }
+      // 主进程会校验外部滤镜/解码器/渲染器；无效时抛出错误，此时保留设置窗口与用户输入，方便修改。
+      this.settings = await this.api.setSettings(this.settings);
+    } catch (e) {
+      const msg = String((e && e.message) || e || '')
+        .replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
+        .trim();
+      this.player.showToast('保存失败: ' + msg, 4200);
+      return;
     }
-    this.settings = await this.api.setSettings(this.settings);
     this.advDraft = null;
     this.applyAccent();
     if (this.api.previewLanguage) this.api.previewLanguage((this.settings.general && this.settings.general.language) || 'zh-CN');

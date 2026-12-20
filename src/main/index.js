@@ -5,7 +5,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { MpvController, SUPPORTED_MEDIA, URL_RE, normalizeMediaSource } = require('./mpv-controller');
-const { ConfigManager, DATA_DIR } = require('./config');
+const { ConfigManager, DATA_DIR, mergeSettings } = require('./config');
 const { VideoContainer, cursorScreenPos } = require('./win32');
 const updater = require('./updater');
 const nas = require('./nas');
@@ -28,11 +28,19 @@ let lastDoubleClickAction = null; // 最近一次双击的分支，供端到端�
 let lastWheelAction = null; // 最近一次播放区滚轮动作，供端到端验收读取
 let lastPlaylistStepAction = null; // 最近一次上一项/下一项的来源，供端到端验收读取
 let lastNetworkAction = null; // 最近一次网络地址播放，供端到端验收读取
-let loudnormApplied = false; // 响度归一化滤镜是否已挂到 mpv
 let updateInfo = null; // 最近一次检测到的更新信息
 let updateBusy = false; // 更新下载/解压是否进行中
 let lastContextMenuAt = 0; // 右键菜单去重时间戳（mpv 脚本与 Win32 轮询可能同时上报）
 let appliedSnapshot = null; // 上一次成功应用到 mpv 的设置快照，用于只应用发生变化的项
+// 「自动播放下一项」：单文件打开（播放列表只有一项）时，播完自动接同目录自然排序的下一集。
+let autoNextPaths = new Set(); // 由自动连播追加进播放列表的文件（用于把连播链延续到第 3 集及以后）
+let autoNextTriggered = false; // 当前文件已触发过 EOF 自动连播检查，避免 end-file 与 eof-reached 重复触发
+let autoNextPending = false; // 正在执行追加/切换，防止并发重复追加
+let autoNextToken = 0; // 每次载入新文件递增，延迟检查时用于判断是否已经切到下一个文件
+// 外部滤镜以带标签的独立滤镜追加到 mpv（而不是整体覆盖 vf/af 属性），
+// 这样用户在 mpv.conf 里自定义的滤镜会保留；每次变更用新标签替换掉旧标签。
+let managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfKey: '', afKey: '' };
+let filterApplyQueue = Promise.resolve(); // 串行化滤镜链同步，避免快速连续保存时标签交错
 
 // 字幕 / 弹幕文件的扩展名（拖入窗口或通过专用对话框加载）。
 const SUBTITLE_EXT_RE = /\.(srt|ass|ssa|vtt|sub|idx|sup|smi)$/i;
@@ -42,6 +50,15 @@ const TOP_BAR = 44;
 const BOTTOM_BAR = 78;
 const STATUS_BAR = 26;
 const LOUDNORM_FILTER = 'lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]';
+// 外部渲染器可选值：与随包分发的 mpv 0.42 实际支持的 --vo / --gpu-api / --gpu-context 对应。
+const EXTERNAL_VO_VALUES = ['', 'gpu-next', 'gpu', 'direct3d'];
+const EXTERNAL_GPU_API_VALUES = ['auto', 'd3d11', 'vulkan', 'opengl'];
+const EXTERNAL_GPU_CONTEXT_VALUES = ['auto', 'd3d11', 'winvk', 'win', 'displayvk'];
+// 合法的 (gpu-api, gpu-context) 组合；不匹配的组合会让 mpv 启动时无法创建视频输出。
+const EXTERNAL_GPU_PAIRS = new Set([
+  'auto|auto', 'd3d11|d3d11', 'vulkan|winvk', 'vulkan|displayvk', 'opengl|win'
+]);
+const EXTERNAL_DECODER_RE = /^[A-Za-z0-9_.+-]+(?:\s*,\s*[A-Za-z0-9_.+-]+)*$/;
 
 // ---------- 单实例 ----------
 // ConfigManager 在 app.whenReady() 才初始化，这里提前直接读 settings.json，
@@ -447,11 +464,29 @@ function initMpv() {
   });
 
   mpv = new MpvController();
-  loudnormApplied = false;
+  autoNextPaths = new Set();
+  autoNextTriggered = false;
+  autoNextPending = false;
+  autoNextToken++;
+  managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfKey: '', afKey: '' };
+  filterApplyQueue = Promise.resolve();
   bindMpvEvents();
-  // vo 属于启动期选项（运行中不可切换），所以由启动参数传入；其余设置由 applySettingsToMpv 实时应用。
+  // vo / gpu-api / gpu-context 属于启动期选项（运行中切换容易重建视频窗口失败），
+  // 由启动参数传入；其余设置由 applySettingsToMpv 实时应用。
   const settingsNow = config.get();
-  const startupArgs = [`--vo=${settingsNow.video.vo || 'gpu-next'}`, ...parseExtraArgs(config.get('advanced').extraArgs)];
+  const ext = settingsNow.external || {};
+  // 兼容旧配置里的 vo=d3d11（当前 mpv 的实际驱动名是 direct3d）；
+  // 配置文件被手动改坏时也退回默认值，避免用非法 --vo/--gpu-* 启动导致没有画面。
+  const normalizeVo = v => (String(v || '') === 'd3d11' ? 'direct3d' : String(v || ''));
+  const wantedVo = normalizeVo(ext.vo || settingsNow.video.vo || 'gpu-next');
+  const vo = ['gpu-next', 'gpu', 'direct3d'].includes(wantedVo) ? wantedVo : 'gpu-next';
+  let gpuApi = EXTERNAL_GPU_API_VALUES.includes(ext.gpuApi) ? ext.gpuApi : 'auto';
+  let gpuContext = EXTERNAL_GPU_CONTEXT_VALUES.includes(ext.gpuContext) ? ext.gpuContext : 'auto';
+  if (!EXTERNAL_GPU_PAIRS.has(`${gpuApi}|${gpuContext}`)) { gpuApi = 'auto'; gpuContext = 'auto'; }
+  const startupArgs = [`--vo=${vo}`];
+  if (gpuApi !== 'auto') startupArgs.push(`--gpu-api=${gpuApi}`);
+  if (gpuContext !== 'auto') startupArgs.push(`--gpu-context=${gpuContext}`);
+  startupArgs.push(...parseExtraArgs(config.get('advanced').extraArgs));
   mpv.start({
     mpvExe: exe,
     mpvDir: path.dirname(exe),
@@ -495,7 +530,15 @@ function bindMpvEvents() {
   ];
   mpv.on('ready', () => {
     for (const prop of watched) {
-      mpv.observe(prop, value => notifyUI('property', { name: prop, value }));
+      mpv.observe(prop, value => {
+        notifyUI('property', { name: prop, value });
+        // eof-reached 是 mpv 在 keep-open 下最可靠的「自然播完」信号；
+        // 个别机器上 end-file 可能以 error 结束（例如无音频设备），因此两路都触发并去重。
+        if (prop === 'eof-reached') {
+          if (value === true) scheduleAutoNext();
+          else if (value === false) autoNextTriggered = false;
+        }
+      });
     }
     // 播放区右键：走 mpv 自己的输入链路（mpcq_bridge.lua 的 forced MBTN_RIGHT binding）。
     // Electron 进程收不到 mpv 视频窗口的真实鼠标消息，属性观察是唯一可靠的通道。
@@ -522,6 +565,8 @@ function bindMpvEvents() {
     if (initialFiles.length) { const pending = initialFiles; initialFiles = []; openFiles(pending); }
   });
   mpv.on('file-loaded', () => {
+    autoNextToken++;
+    autoNextTriggered = false;
     if (videoContainer) videoContainer.attachChildren();
     mpv.getProperty('path').then(p => {
       currentFile = p || '';
@@ -547,7 +592,10 @@ function bindMpvEvents() {
       }, 300);
     });
   });
-  mpv.on('file-ended', data => notifyUI('file-ended', data));
+  mpv.on('file-ended', data => {
+    notifyUI('file-ended', data);
+    if (data && data.reason === 'eof') scheduleAutoNext();
+  });
   // playlist 事件只带事件本身，重新读取列表后把完整内容交给渲染层，避免界面拿到 null 或旧数据。
   mpv.on('playlist', () => {
     mpv.getProperty('playlist').then(pl => notifyUI('playlist-changed', Array.isArray(pl) ? pl : []));
@@ -572,12 +620,146 @@ function notifyUI(type, data) {
   }
 }
 
-function applyVolumeNormalization(enabled) {
+/** 组合最终生效的音频滤镜链：外部音频滤镜在前，响度归一化在后。 */
+function composeAudioFilterChain(external, audio) {
+  const parts = [];
+  const ext = String((external && external.audioFilters) || '').trim();
+  if (ext) parts.push(ext);
+  if (audio && audio.volumeNormalize) parts.push(LOUDNORM_FILTER);
+  return parts.join(',');
+}
+
+/** 按顶层逗号拆分 mpv 滤镜链（忽略 [] 内与引号内的逗号）。 */
+function splitTopLevelFilters(chain) {
+  const text = String(chain || '').trim();
+  if (!text) return [];
+  const parts = [];
+  let cur = '';
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      cur += c;
+      if (c === '\\' && i + 1 < text.length) { cur += text[++i]; continue; }
+      if (c === quote) quote = '';
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+    if (c === '[' || c === '(') { depth++; cur += c; continue; }
+    if (c === ']' || c === ')') { if (depth > 0) depth--; cur += c; continue; }
+    if (c === ',' && depth === 0) { if (cur.trim()) parts.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+/** 给滤镜链里的每个滤镜加上本播放器管理的唯一标签，便于之后精确移除且不影响用户的 mpv.conf 滤镜。 */
+function labelFilterParts(parts, kind, gen) {
+  const out = [];
+  parts.forEach((raw, i) => {
+    // 去掉用户自带的 @label: 前缀，统一换成管理标签（避免与 mpv.conf / 脚本标签冲突）。
+    const spec = String(raw || '').trim().replace(/^@[^:]+:/, '').trim();
+    if (spec) out.push({ label: `mpcq_${kind}_${gen}_${i}`, spec });
+  });
+  return out;
+}
+
+/** 原子替换某一类（vf/af）由播放器管理的滤镜：先全部追加新滤镜，成功后再移除旧标签；失败则回滚。 */
+async function applyManagedFilterChain(kind, parts) {
   if (!mpv || !mpv.ready) return;
-  if (enabled && !loudnormApplied) {
-    mpv.command('af', 'add', LOUDNORM_FILTER).then(() => { loudnormApplied = true; }).catch(() => {});
-  } else if (!enabled && loudnormApplied) {
-    mpv.command('af', 'remove', LOUDNORM_FILTER).then(() => { loudnormApplied = false; }).catch(() => {});
+  if (!Array.isArray(parts)) parts = splitTopLevelFilters(parts);
+  const gen = ++managedFilterState.gen;
+  const specs = labelFilterParts(parts, kind, gen);
+  const oldLabels = kind === 'vf' ? managedFilterState.vfLabels : managedFilterState.afLabels;
+  const added = [];
+  try {
+    for (const it of specs) {
+      await mpv.command(kind, 'add', `@${it.label}:${it.spec}`);
+      added.push(it.label);
+    }
+  } catch (e) {
+    for (const label of added) await mpv.command(kind, 'remove', '@' + label).catch(() => {});
+    throw e;
+  }
+  for (const label of oldLabels) await mpv.command(kind, 'remove', '@' + label).catch(() => {});
+  const nextLabels = specs.map(s => s.label);
+  if (kind === 'vf') managedFilterState.vfLabels = nextLabels;
+  else managedFilterState.afLabels = nextLabels;
+}
+
+/** 把 external 滤镜 + 响度归一化同步到 mpv；值没变化时跳过，保留 mpv.conf 里的基础滤镜。 */
+async function applyExternalFiltersToMpv(external, audio) {
+  if (!mpv || !mpv.ready) return;
+  const vfKey = String((external && external.videoFilters) || '').trim();
+  if (vfKey !== managedFilterState.vfKey) {
+    await applyManagedFilterChain('vf', splitTopLevelFilters(vfKey));
+    managedFilterState.vfKey = vfKey;
+  }
+  const afChain = composeAudioFilterChain(external, audio);
+  if (afChain !== managedFilterState.afKey) {
+    await applyManagedFilterChain('af', splitTopLevelFilters(afChain));
+    managedFilterState.afKey = afChain;
+  }
+}
+
+/** 串行执行滤镜链同步：每一步等上一步结束，失败不阻断队列。 */
+function queueExternalFiltersSync(external, audio) {
+  const run = filterApplyQueue.then(() => applyExternalFiltersToMpv(external, audio));
+  filterApplyQueue = run.catch(() => {});
+  return run;
+}
+
+/** 规整并校验 external 设置；返回错误文案，合法时返回 null。会就地清理首尾空白。 */
+function validateExternalSettings(candidate) {
+  const ext = candidate.external || (candidate.external = {});
+  for (const key of ['videoFilters', 'audioFilters']) {
+    let v = ext[key] === undefined || ext[key] === null ? '' : ext[key];
+    if (typeof v !== 'string') return (key === 'videoFilters' ? '外部视频滤镜' : '外部音频滤镜') + '必须是文本';
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v)) return '滤镜参数包含非法控制字符';
+    v = v.replace(/[\r\n]+/g, ' ').trim();
+    if (v.length > 2000) return '滤镜链过长（最多 2000 个字符）';
+    ext[key] = v;
+  }
+  for (const key of ['videoDecoder', 'audioDecoder']) {
+    let v = ext[key] === undefined || ext[key] === null ? '' : ext[key];
+    if (typeof v !== 'string') return '外部解码器列表必须是文本';
+    v = v.trim();
+    if (v && !EXTERNAL_DECODER_RE.test(v)) return '解码器名称格式无效，应为逗号分隔的名称，例如 h264,hevc,av1';
+    if (v.length > 500) return '解码器列表过长（最多 500 个字符）';
+    ext[key] = v.split(',').map(x => x.trim()).filter(Boolean).join(',');
+  }
+  ext.vo = ext.vo === undefined || ext.vo === null ? '' : String(ext.vo);
+  if (!EXTERNAL_VO_VALUES.includes(ext.vo)) {
+    // 兼容旧配置中历史遗留的 d3d11 值。
+    if (ext.vo === 'd3d11') ext.vo = 'direct3d';
+    else return '不支持的视频渲染器：' + ext.vo;
+  }
+  ext.gpuApi = ext.gpuApi || 'auto';
+  ext.gpuContext = ext.gpuContext || 'auto';
+  if (!EXTERNAL_GPU_API_VALUES.includes(ext.gpuApi)) return '不支持的 GPU 接口：' + ext.gpuApi;
+  if (!EXTERNAL_GPU_CONTEXT_VALUES.includes(ext.gpuContext)) return '不支持的 GPU 上下文：' + ext.gpuContext;
+  if (!EXTERNAL_GPU_PAIRS.has(`${ext.gpuApi}|${ext.gpuContext}`)) {
+    return `GPU 接口（${ext.gpuApi}）与上下文（${ext.gpuContext}）不匹配；可用组合：自动+自动、d3d11+d3d11、vulkan+winvk、opengl+win、vulkan+displayvk`;
+  }
+  return null;
+}
+
+/** 在保存前让 mpv 实际解析一次新的滤镜链，失败则恢复旧链并返回错误。 */
+async function validateExternalFiltersInMpv(candidate) {
+  if (!mpv || !mpv.ready) return null;
+  const current = config.get();
+  try {
+    await queueExternalFiltersSync(candidate.external || {}, candidate.audio || {});
+    return null;
+  } catch (e) {
+    // 新滤镜无效：applyManagedFilterChain 已回滚本次新增，这里再把先一步成功替换的另一类链恢复为当前已保存值。
+    await queueExternalFiltersSync(current.external || {}, current.audio || {}).catch(() => {});
+    const raw = String((e && e.message) || e || '').replace(/^error:\s*/i, '').trim();
+    const detail = /error running command/i.test(raw) ? 'mpv 拒绝该滤镜（滤镜名或参数无效）'
+      : (/unsupported format/i.test(raw) ? '滤镜格式无效' : raw);
+    return '外部滤镜无效（请检查 mpv 滤镜语法）' + (detail ? '：' + detail : '');
   }
 }
 
@@ -767,7 +949,15 @@ function applySettingsToMpv(prev, force) {
   set('audio-device', s.audio.audioDevice || 'auto');
   const channels = { '2': 'stereo', '6': '5.1', '8': '7.1', auto: 'auto' };
   set('audio-channels', channels[String(s.audio.channels)] || s.audio.channels);
-  applyVolumeNormalization(!!s.audio.volumeNormalize);
+  // 外部滤镜 / 解码器：保存时已由 validateExternalSettings 与 validateExternalFiltersInMpv 校验，
+  // 这里只在值变化时写入，避免每保存一次设置就重建滤镜链或打断当前解码。
+  const ext = s.external || {};
+  if (changed(x => (x.external && x.external.videoFilters) || '') ||
+      changed(x => composeAudioFilterChain(x.external, x.audio))) {
+    queueExternalFiltersSync(ext, s.audio).catch(() => {});
+  }
+  if (changed(x => (x.external && x.external.videoDecoder) || '')) set('vd', ext.videoDecoder || '');
+  if (changed(x => (x.external && x.external.audioDecoder) || '')) set('ad', ext.audioDecoder || '');
   // 网络流 / HLS：这些属性直接对应 mpv 原生选项，重新打开地址后生效。
   const n = s.network || {};
   set('user-agent', n.userAgent || 'libmpv');
@@ -899,6 +1089,10 @@ function openFiles(files) {
     if (xmls.length) loadDanmakuFile(xmls[0]);
     return;
   }
+  // 打开新列表：清空上一轮的自动连播链记录。
+  autoNextPaths = new Set();
+  autoNextTriggered = false;
+  autoNextToken++;
   mpv.loadPlaylist(media, 'replace').then(() => mpv.playlist()).then(pl => {
     notifyUI('playlist-changed', pl);
     // 实测 mpv 0.42：`loadfile <first> replace` 已经会清空旧列表并自动开始播放第一项。
@@ -956,6 +1150,87 @@ function siblingVideos(filePath) {
   }
 }
 
+/** 播完当前文件时安排一次「自动播放下一集」检查（end-file 与 eof-reached 两路触发会去重）。 */
+function scheduleAutoNext() {
+  if (autoNextTriggered || autoNextPending) return;
+  const s = config.get();
+  if (!s || !s.playback || !s.playback.autoplayNext) return;
+  const mode = s.playback.loopMode || 'off';
+  if (mode === 'one' || mode === 'all') return;
+  if (!currentFile || URL_RE.test(currentFile)) return;
+  autoNextTriggered = true;
+  const endedPath = currentFile;
+  const token = autoNextToken;
+  // 等一小会儿：多文件列表里 mpv 会立即自行切到下一项，届时 token/播放路径已变化，这里直接放弃。
+  setTimeout(() => {
+    if (token !== autoNextToken) return;
+    runAutoNext(endedPath, token).catch(() => { autoNextPending = false; });
+  }, 180);
+}
+
+/**
+ * 自动播放下一集：
+ * - 播放列表里还有下一项时由 mpv 自行连播，这里什么都不做；
+ * - 只有单个文件（或当前项是之前自动连播追加的末尾项）时，按同目录自然数序找下一个视频，
+ *   追加到播放列表并切过去，这样列表会保留已播集数，也支持手动上一项/下一项。
+ */
+async function runAutoNext(endedPath, token) {
+  if (autoNextPending) return;
+  if (!endedPath || URL_RE.test(endedPath)) return;
+  autoNextPending = true;
+  try {
+    if (!mpv || !mpv.ready) return;
+    const s = config.get();
+    if (!s.playback.autoplayNext) return;
+    if ((s.playback.loopMode || 'off') !== 'off') return;
+    const [pl, cur] = await Promise.all([mpv.getProperty('playlist'), mpv.getProperty('path')]);
+    if (token !== autoNextToken) return;
+    const curStr = cur === null || cur === undefined ? '' : String(cur);
+    // keep-open=no 时播完会进入 idle，path 变为空；只要没有切到别的文件（token 未变）仍按原文件继续找下一集。
+    if (curStr && path.resolve(curStr) !== path.resolve(endedPath)) return;
+    const list = Array.isArray(pl) ? pl : [];
+    const norm = x => path.resolve(String(x));
+    const listPaths = list.map(e => (e && e.filename) ? String(e.filename) : '');
+    let lastIdx = -1;
+    for (let i = listPaths.length - 1; i >= 0; i--) {
+      if (listPaths[i] && norm(listPaths[i]) === norm(endedPath)) { lastIdx = i; break; }
+    }
+    // 列表里还有后续项：交给 mpv 处理，避免重复追加。
+    if (lastIdx >= 0 && lastIdx < list.length - 1) return;
+    const isSingle = list.length <= 1;
+    const isAutoChain = autoNextPaths.has(norm(endedPath));
+    if (!isSingle && !isAutoChain) return;
+    const siblings = siblingVideos(endedPath);
+    const idx = siblings.findIndex(f => norm(f) === norm(endedPath));
+    if (idx < 0) return;
+    const existing = new Set(listPaths.filter(Boolean).map(norm));
+    let next = '';
+    for (let i = idx + 1; i < siblings.length; i++) {
+      if (!existing.has(norm(siblings[i]))) { next = siblings[i]; break; }
+    }
+    if (!next) return; // 已是同目录最后一个视频：正常结束，不循环回第一集
+    if (token !== autoNextToken) return;
+    if (isSingle) autoNextPaths.clear();
+    autoNextPaths.add(norm(next));
+    await mpv.loadPlaylist([next], 'append');
+    const pl2 = await mpv.playlist();
+    const arr2 = Array.isArray(pl2) ? pl2 : [];
+    let newIdx = -1;
+    for (let i = arr2.length - 1; i >= 0; i--) {
+      const fn = arr2[i] && arr2[i].filename ? String(arr2[i].filename) : '';
+      if (fn && norm(fn) === norm(next)) { newIdx = i; break; }
+    }
+    if (newIdx < 0) newIdx = Math.max(0, arr2.length - 1);
+    notifyUI('playlist-changed', arr2);
+    await mpv.command('playlist-play-index', newIdx);
+    await mpv.setProperty('pause', false);
+  } catch (e) {
+    if (isDev) console.error('[auto-next]', e);
+  } finally {
+    autoNextPending = false;
+  }
+}
+
 /**
  * 上一项/下一项：
  * - 播放列表里有多项时，按列表顺序切换（到边界后循环）。
@@ -1000,6 +1275,9 @@ function stepPlaylist(direction) {
 async function clearPlayback() {
   // write-watch-later-config 必须在卸载文件之前调用，否则位置丢失。
   stoppedByUser = true;
+  autoNextPaths = new Set();
+  autoNextTriggered = false;
+  autoNextToken++;
   if (mpv && mpv.ready && config.get('playback').rememberPos) {
     try { await mpv.savePosition(); } catch (e) { /* 无文件时忽略 */ }
   }
@@ -1086,15 +1364,27 @@ async function exportPlaylist(targetPath) {
 // ---------- IPC ----------
 function registerIpc() {
   ipcMain.handle('app:get-settings', () => config.get());
-  const applySaved = () => {
-    const prev = appliedSnapshot;
-    applySettingsToMpv(prev);
+  const applySaved = (prev) => {
+    applySettingsToMpv(prev === undefined ? appliedSnapshot : prev);
     layoutVideo();
   };
-  ipcMain.handle('app:set-settings', (_e, patch) => {
-    const saved = config.save(patch || {});
-    applySaved();
+  ipcMain.handle('app:set-settings', async (_e, patch) => {
+    const current = config.get();
+    const prev = appliedSnapshot ? JSON.parse(JSON.stringify(appliedSnapshot)) : null;
+    // 先在合并后的副本上校验外部滤镜/解码器/渲染器，校验不通过直接拒绝保存，不污染已保存配置和正在运行的 mpv。
+    const candidate = mergeSettings(current, patch || {});
+    const extErr = validateExternalSettings(candidate);
+    if (extErr) throw new Error(extErr);
+    const filterErr = await validateExternalFiltersInMpv(candidate);
+    if (filterErr) throw new Error(filterErr);
+    const saved = config.save(candidate);
+    applySaved(prev);
     notifyUI('settings-changed', saved);
+    const oldExt = current.external || {};
+    const newExt = saved.external || {};
+    const rendererChanged = ['vo', 'gpuApi', 'gpuContext'].some(k => String(oldExt[k] || '') !== String(newExt[k] || ''))
+      || String((current.video && current.video.vo) || '') !== String((saved.video && saved.video.vo) || '');
+    if (rendererChanged) notifyUI('toast', { text: '外部渲染器设置已保存，重启播放器后生效', ms: 3000 });
     return saved;
   });
   ipcMain.handle('app:reset-settings', () => {

@@ -77,6 +77,15 @@ const DEFAULT_SETTINGS = {
     tlsVerify: true,
     rtspTransport: 'lavf'   // lavf(自动) | udp | tcp | http | udp_multicast
   },
+  external: {
+    videoFilters: '',     // 外部视频滤镜链（mpv vf 语法），如 lavfi=[hqdn3d=...]
+    audioFilters: '',     // 外部音频滤镜链（mpv af 语法），与响度归一化自动组合
+    videoDecoder: '',     // 自定义视频解码器优先级（mpv vd），如 h264,hevc,av1
+    audioDecoder: '',     // 自定义音频解码器优先级（mpv ad），如 aac,opus,flac
+    vo: '',               // 自定义视频输出驱动（mpv vo）；留空跟随 video.vo；重启生效
+    gpuApi: 'auto',       // auto | d3d11 | vulkan | opengl；重启生效
+    gpuContext: 'auto'    // auto | d3d11 | winvk | win | displayvk；重启生效
+  },
   advanced: {
     mpvConfigDir: MPV_CONFIG_DIR,
     screenshotDir: DEFAULT_SCREENSHOT_DIR,
@@ -365,7 +374,13 @@ class ConfigManager {
   openConfigDir() { return this.getMpvConfigDir(); }
 }
 
+/** 生成「默认值 + 补丁」合并后的设置副本，不修改原对象。 */
+function mergeSettings(base, patch) {
+  const merged = JSON.parse(JSON.stringify(base || DEFAULT_SETTINGS));
+  return deepMerge(merged, patch || {});
+}
+
 module.exports = {
-  ConfigManager, DEFAULT_SETTINGS, DEFAULT_MPV_CONF, DEFAULT_INPUT_CONF,
+  ConfigManager, DEFAULT_SETTINGS, DEFAULT_MPV_CONF, DEFAULT_INPUT_CONF, mergeSettings,
   DATA_DIR, MPV_CONFIG_DIR, DEFAULT_SCREENSHOT_DIR
 };

@@ -9,11 +9,11 @@
   const toastEl = document.getElementById('settings-toast');
   let toastTimer = null;
   const panel = new SettingsPanel(api, {
-    showToast(text) {
+    showToast(text, ms) {
       toastEl.textContent = String(text);
       toastEl.classList.remove('hidden');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 1800);
+      toastTimer = setTimeout(() => toastEl.classList.add('hidden'), ms || 2000);
     }
   });
 

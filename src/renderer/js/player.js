@@ -183,7 +183,13 @@ class PlayerController {
       this.showToast('已载入: ' + (data && data.path ? String(data.path).split(/[\\/]/).pop() : '媒体'));
     } else if (type === 'file-ended') {
       const reason = data && data.reason;
-      if (reason === 'eof') {
+      // 正常播完：少数环境（如音频输出初始化失败）mpv 会把自然结束的 end-file 报成 error，
+      // 此时 eof-reached 已为 true，应按正常结束处理，不能误报「无法播放该文件」。
+      const st = this.state;
+      const nearEnd = typeof st.duration === 'number' && st.duration > 0 &&
+        typeof st['time-pos'] === 'number' && st['time-pos'] >= st.duration - 0.5;
+      const endedNormally = reason === 'eof' || (reason === 'error' && (this.ended || st['eof-reached'] === true || nearEnd));
+      if (endedNormally) {
         this.ended = true;
         this.onEnded && this.onEnded(data);
         this.render();

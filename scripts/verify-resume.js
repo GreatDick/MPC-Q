@@ -184,7 +184,8 @@ function hasRecord() {
     }
 
     // 6. 正常播到片尾：记录必须被清掉，重开（含退出再打开）从头播放。
-    await ev(app.ws, 215, `window.mpcq.setSettings({playback:{rememberPos:true}}); true`);
+    // 本段验证的是「播完后停在片尾」的续播语义，关闭自动播放下一集，避免同目录自动连播切到别的文件。
+    await ev(app.ws, 215, `window.mpcq.setSettings({playback:{rememberPos:true, autoplayNext:false}}); true`);
     await sleep(300);
     clearRecords();
     await ev(app.ws, 216, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
@@ -244,6 +245,8 @@ function hasRecord() {
       sameReplay.pause === false && sameReplay['eof-reached'] === false,
       JSON.stringify(sameReplay));
 
+    await ev(app.ws, 220, `window.mpcq.setSettings({playback:{autoplayNext:true}}); true`);
+    await sleep(250);
     await closeApp(app.child);
     app = null;
   } catch (e) {

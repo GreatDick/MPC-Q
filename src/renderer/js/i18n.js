@@ -59,6 +59,8 @@ const EN = {
   '控制播放行为、音量与进度记忆。': 'Playback behavior, volume and resume settings.',
   '播放行为': 'Playback behavior', '自动播放下一项': 'Auto-play next item',
   '关闭后播放结束停在当前文件': 'When off, stay on the current file at the end',
+  '开启后播完自动接下一项；单文件打开时自动按同目录自然排序播放下一集。关闭后播完停在当前文件':
+    'Automatically continue to the next item; when a single file is opened, plays the next episode in the same folder in natural order. When off, stay on the current file at the end',
   '循环模式': 'Loop mode', '不循环': 'Off', '列表循环': 'Loop playlist',
   '单文件循环': 'Loop file', '与右键菜单中的循环模式同步': 'Synced with the loop mode in the right-click menu',
   '播放结束后保持画面': 'Keep window open after playback',
@@ -117,6 +119,33 @@ const EN = {
   '关闭时使用播放器自带控制栏；全屏时始终启用原生 OSC':
     'When off, the built-in control bar is used; native OSC is always enabled in fullscreen',
   '播放时自动隐藏鼠标': 'Hide cursor while playing', '显示底部状态栏': 'Show status bar',
+  '扩展': 'Extensions',
+  '外部滤镜、解码器与渲染器（mpv 原生能力）。滤镜与解码器保存后立即生效，外部渲染器参数在重启播放器后生效。注意：mpv 不支持加载 madVR 等 DirectShow 外部渲染器，这里可切换 mpv 的视频输出驱动与 GPU 后端（--vo / --gpu-api / --gpu-context）。':
+    'External filters, decoders and renderers (native mpv features). Filters and decoders apply immediately after saving; renderer options take effect after restarting the player. Note: mpv cannot load DirectShow renderers such as madVR; here you can switch mpv video output drivers and GPU backends (--vo / --gpu-api / --gpu-context).',
+  '外部滤镜': 'External filters', '视频滤镜链': 'Video filter chain',
+  'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜':
+    'mpv vf syntax; separate multiple filters with commas; leave empty to disable',
+  '音频滤镜链': 'Audio filter chain',
+  'mpv af 语法；与「响度归一化」自动组合，保存后立即生效':
+    'mpv af syntax; combined automatically with Volume normalization and applied on save',
+  '外部解码器': 'External decoders', '视频解码器优先级': 'Video decoder priority',
+  '音频解码器优先级': 'Audio decoder priority',
+  '例如 h264,hevc,av1（留空自动）': 'e.g. h264,hevc,av1 (empty = auto)',
+  '例如 aac,opus,flac（留空自动）': 'e.g. aac,opus,flac (empty = auto)',
+  '对应 mpv 的 --vd，逗号分隔；对之后打开的文件生效':
+    'Maps to mpv --vd, comma-separated; applies to files opened afterwards',
+  '对应 mpv 的 --ad，逗号分隔；对之后打开的文件生效':
+    'Maps to mpv --ad, comma-separated; applies to files opened afterwards',
+  '外部渲染器（重启播放器后生效）': 'External renderer (restart required)',
+  '视频输出驱动': 'Video output driver', '跟随「画面」页设置': 'Follow the Video page setting',
+  'gpu-next（libplacebo，推荐）': 'gpu-next (libplacebo, recommended)',
+  'gpu（着色器渲染）': 'gpu (shader renderer)', 'direct3d（Direct3D）': 'direct3d (Direct3D)',
+  '对应 mpv 的 --vo': 'Maps to mpv --vo', 'GPU 接口': 'GPU API',
+  '对应 mpv 的 --gpu-api；切换接口会自动匹配可用的 GPU 上下文；若所选后端在当前显卡不可用请改回自动':
+    'Maps to mpv --gpu-api; switching it selects a matching GPU context automatically. If the selected backend is unavailable on this GPU, switch back to Auto',
+  'GPU 上下文': 'GPU context',
+  '对应 mpv 的 --gpu-context：Direct3D 11 配 d3d11，Vulkan 配 winvk，OpenGL 配 win':
+    'Maps to mpv --gpu-context: d3d11 for Direct3D 11, winvk for Vulkan, win for OpenGL',
   '插件与配置': 'Plugins & Config',
   '这里直接读写 mpv 原生配置文件。把别人做的 .lua / .js 插件放进配置目录的 scripts/ 文件夹后重启播放器即可生效；启用/停用也需要重启。修改配置后点击「保存并应用」，播放时按 ':
     'Edit native mpv config files directly. Drop third-party .lua / .js plugins into the scripts folder and restart. Enable/disable also requires a restart. Click Save & Apply after editing; during playback press ',
