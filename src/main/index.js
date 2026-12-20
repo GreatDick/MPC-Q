@@ -22,6 +22,7 @@ let mpv = null;
 let config = null;
 let initialFiles = [];
 let currentFile = '';
+let fileLoading = false; // mpv 正在加载新文件（start-file 到 file-loaded/file-ended 之间）
 let videoRect = null; // 渲染进程上报的 #video-area 实际位置（CSS 像素）
 let stoppedByUser = false; // 用户按「停止」后置位：下次双击播放最近一个视频
 let lastDoubleClickAction = null; // 最近一次双击的分支，供端到端验收读取
@@ -252,7 +253,7 @@ function createWindow() {
       else app.quit();
     };
     Promise.race([
-      Promise.resolve().then(() => mpv.savePosition()).catch(() => {}),
+      Promise.resolve().then(async () => { await saveNasResumePosition(); await mpv.savePosition(); }).catch(() => {}),
       new Promise(resolve => setTimeout(resolve, 2500))
     ]).then(finishClose, finishClose);
   });
@@ -453,6 +454,50 @@ function recentUrls() {
   return config ? config.getRecentFiles().filter(v => URL_RE.test(v)) : [];
 }
 
+/** 网络存储播放地址 → 稳定的续播键；同一文件在 WebDAV 代理端口/令牌变化后仍能命中。 */
+function nasResumeKey(filePath) {
+  if (!filePath || !nas.isNasUrl(filePath)) return '';
+  const source = nas.toRecentSource(filePath);
+  return source ? String(source).toLowerCase() : '';
+}
+
+/** 把最近播放条目解析成当前可播放的地址（本地/URL 原样返回；NAS 自动恢复会话并重建地址）。 */
+async function resolvePlayableRecent(entry) {
+  if (!entry || typeof entry !== 'string') return '';
+  const value = entry.trim();
+  if (!value) return '';
+  if (/^mpcq-nas:\/\//i.test(value) || /^\\\\/.test(value)) {
+    try {
+      const res = await nas.resolveRecent(value);
+      return res && res.ok && res.url ? res.url : '';
+    } catch (e) { return ''; }
+  }
+  if (URL_RE.test(value)) return value;
+  try { return fs.existsSync(value) ? value : ''; } catch (e) { return ''; }
+}
+
+/** 保存网络存储文件的续播位置（稳定键，覆盖 WebDAV 临时代理地址变化和 SMB 凭据会话重启）。 */
+async function saveNasResumePosition(filePath) {
+  const target = filePath || currentFile;
+  const key = nasResumeKey(target);
+  if (!key || !mpv || !mpv.ready || !mpv.connected) return;
+  if (config.get('playback').rememberPos === false) return;
+  try {
+    const [dur, pos] = await Promise.all([
+      mpv.getProperty('duration').catch(() => null),
+      mpv.getProperty('time-pos').catch(() => null)
+    ]);
+    const atEnd = typeof dur === 'number' && dur > 0 &&
+      typeof pos === 'number' && pos >= dur - 0.35;
+    // 播到片尾或回到开头附近：清除旧记录，避免下次打开又跳回旧位置。
+    if (mpv.eofReached || atEnd || typeof pos !== 'number' || !Number.isFinite(pos) || pos <= 0.5) {
+      config.clearResumePosition(key);
+      return;
+    }
+    config.setResumePosition(key, pos, dur);
+  } catch (e) { /* 读取属性失败时不做推测性写入 */ }
+}
+
 function scaleFactor() {
   if (!mainWindow) return 1;
   try {
@@ -588,6 +633,7 @@ function startMpvInstance() {
   autoNextTriggered = false;
   autoNextPending = false;
   autoNextToken++;
+  fileLoading = false;
   managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfItems: [], vfKey: '', afKey: '' };
   filterApplyQueue = Promise.resolve();
   appliedSnapshot = null;
@@ -824,8 +870,11 @@ function bindMpvEvents(controller) {
         // eof-reached 是 mpv 在 keep-open 下最可靠的「自然播完」信号；
         // 个别机器上 end-file 可能以 error 结束（例如无音频设备），因此两路都触发并去重。
         if (prop === 'eof-reached') {
-          if (value === true) scheduleAutoNext();
-          else if (value === false) autoNextTriggered = false;
+          if (value === true) {
+            const nasKey = nasResumeKey(currentFile);
+            if (nasKey) config.clearResumePosition(nasKey);
+            scheduleAutoNext();
+          } else if (value === false) autoNextTriggered = false;
         }
       });
     }
@@ -872,8 +921,25 @@ function bindMpvEvents(controller) {
       openFiles(pending);
     }
   });
+  // 切换文件时先撤掉 amf_frc 再让新文件起播：带 amf_frc 进入新文件首帧初始化失败时
+  // mpv 可能直接丢弃视频轨（黑屏）。等 file-loaded 确认视频轨与硬解就绪后再挂载唯一实例。
+  controller.on('start-file', () => {
+    if (controller !== mpv) return;
+    fileLoading = true;
+    if (!amdFrcConfig(config.get().video).enabled) return;
+    const s = config.get();
+    const run = filterApplyQueue.then(async () => {
+      if (controller !== mpv || !mpv || !mpv.ready) return;
+      try {
+        await applyFiltersToMpv(s.external || {}, s.audio, s.video, null);
+        amdFrcRuntime = { state: 'pending', error: '', filter: amdFrcFilterSpec(s.video), upload: false };
+      } catch (e) { /* file-loaded 后的同步会再次校正视频链 */ }
+    });
+    filterApplyQueue = run.catch(() => {});
+  });
   controller.on('file-loaded', () => {
     if (controller !== mpv) return;
+    fileLoading = false;
     autoNextToken++;
     autoNextTriggered = false;
     lastPlaybackPos = 0;
@@ -883,10 +949,33 @@ function bindMpvEvents(controller) {
       if (controller !== mpv) return;
       currentFile = p || '';
       stoppedByUser = false;
-      // 网络存储（WebDAV 本机代理 / SMB UNC）的临时地址不写入最近播放，避免重启后失效或泄露路径。
-      if (currentFile && !nas.isNasUrl(currentFile)) config.addRecentFile(currentFile);
+      // 最近播放：NAS 也写入稳定来源（SMB 保存 UNC，WebDAV 保存 mpcq-nas:// 连接引用），
+      // 这样停止/重启后依然能重播上次文件；WebDAV 临时令牌/端口不会写进配置。
+      if (currentFile) {
+        const recentSource = nas.toRecentSource(currentFile);
+        if (recentSource) config.addRecentFile(recentSource);
+      }
       notifyUI('file-loaded', { path: currentFile });
       updateTitle();
+      // 网络存储续播：用稳定键恢复位置（WebDAV 每次启动代理地址都会变，不能只依赖 mpv watch_later）。
+      const nasKey = nasResumeKey(currentFile);
+      const nasResume = nasKey && config.get('playback').rememberPos !== false
+        ? config.getResumePosition(nasKey) : null;
+      if (nasResume && !pendingSeekAfterLoad) {
+        if (nasResume.duration > 0 && nasResume.pos >= nasResume.duration - 0.5) {
+          config.clearResumePosition(nasKey);
+        } else {
+          const resumeTarget = nasResume.pos;
+          setTimeout(async () => {
+            if (controller !== mpv || !mpv.ready) return;
+            try {
+              const cur = await mpv.getProperty('path').catch(() => '');
+              if (cur !== currentFile) return;
+              await mpv.command('seek', resumeTarget, 'absolute', 'exact');
+            } catch (e) { /* 恢复失败时从头播放 */ }
+          }, 180);
+        }
+      }
       // 同时拖入的媒体 + 字幕/弹幕：媒体真正加载后再挂载，否则会被忽略或因文件未加载而失败。
       if (pendingAttach && (!pendingAttach.path || sameSourcePath(pendingAttach.path, currentFile))) {
         const pending = pendingAttach;
@@ -932,6 +1021,7 @@ function bindMpvEvents(controller) {
   });
   controller.on('file-ended', data => {
     if (controller !== mpv) return;
+    if (data && data.reason !== 'redirect' && !data.next) fileLoading = false;
     notifyUI('file-ended', data);
     if (data && data.reason === 'eof') scheduleAutoNext();
   });
@@ -1189,43 +1279,184 @@ function labelFilterParts(parts, kind, gen) {
   return out;
 }
 
-/** 原子替换某一类（vf/af）由播放器管理的滤镜：先全部追加新滤镜，成功后再移除旧标签；失败则回滚。 */
+function isAmfFrcSpec(spec) { return /^amf_frc(?:=|$)/i.test(String(spec || '').trim()); }
+function isD3d11FormatSpec(spec) { return /^format=d3d11$/i.test(String(spec || '').trim()); }
+
+/** 读取 mpv 实际生效的 vf 列表；某些版本/时机读取失败时当作空列表，调用方只做保守处理。 */
+async function readMpvVfEntries() {
+  if (!mpv || !mpv.ready) return [];
+  try {
+    const list = await mpv.getProperty('vf');
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function vfEntryName(entry) { return String((entry && (entry.name || entry.filter)) || '').toLowerCase(); }
+function vfEntryIsAmf(entry) { return /^amf_frc(?::|=|$)/i.test(vfEntryName(entry)); }
+function vfEntryIsFormat(entry) { return vfEntryName(entry) === 'format'; }
+function isManagedVfLabel(label) { return /^mpcq_vf_/i.test(String(label || '')); }
+
+/**
+ * 移除一组受管视频滤镜标签。
+ * 顺序很关键：必须先移除 amf_frc，再移除 format=d3d11，最后移除其它滤镜。
+ * 若先移除 format=d3d11，链里剩下的 amf_frc 会突然收到软件帧并重初始化失败，
+ * 可能导致整条滤镜链更新失败、旧 amf_frc 残留，后续再追加新实例就出现多层插帧叠加。
+ */
+async function removeManagedVfLabels(labels) {
+  if (!mpv || !mpv.ready) return;
+  const unique = Array.from(new Set((labels || []).filter(Boolean)));
+  if (!unique.length) return;
+  const actual = await readMpvVfEntries();
+  const actualByLabel = new Map(actual.map(e => [String(e.label || ''), e]));
+  const trackedByLabel = new Map(managedFilterState.vfItems.map(it => [it.label, it]));
+  const rankOf = label => {
+    const e = actualByLabel.get(label);
+    const it = trackedByLabel.get(label);
+    if ((e && vfEntryIsAmf(e)) || (it && isAmfFrcSpec(it.spec))) return 0;
+    if ((e && vfEntryIsFormat(e)) || (it && isD3d11FormatSpec(it.spec))) return 1;
+    return 2;
+  };
+  const ordered = unique.slice().sort((a, b) => rankOf(a) - rankOf(b));
+  for (const label of ordered) {
+    await mpv.command('vf', 'remove', '@' + label).catch(() => {});
+  }
+}
+
+/** 轮询确认 mpv 实际链里已经没有旧的受管 vf 标签；给移除后的链重建留一点落定时间。 */
+async function waitManagedVfCleared(keepLabels = []) {
+  const keep = new Set(keepLabels);
+  for (let pass = 0; pass < 5; pass++) {
+    const actual = await readMpvVfEntries();
+    const left = actual.filter(e => isManagedVfLabel(e.label) && !keep.has(String(e.label)));
+    if (!left.length) return true;
+    if (pass < 4) await new Promise(res => setTimeout(res, 60));
+  }
+  return false;
+}
+
+/** 判断“键相同、理论无需重建”的视频链是否与 mpv 实际链不一致（旧实例残留或重复）。 */
+async function vfChainNeedsRepair(parts) {
+  const actual = await readMpvVfEntries();
+  const managed = actual.filter(e => isManagedVfLabel(e.label));
+  const amfEntries = actual.filter(vfEntryIsAmf);
+  const wantAmf = parts.some(isAmfFrcSpec);
+  if (wantAmf) {
+    if (amfEntries.length !== 1) return true;
+    if (!isManagedVfLabel(amfEntries[0].label)) return true;
+    const wantFormat = parts.some(isD3d11FormatSpec);
+    const hasFormat = managed.some(vfEntryIsFormat);
+    if (wantFormat !== hasFormat) return true;
+    // 受管滤镜数量应与预期一致（允许用户手动加的未受管滤镜存在）。
+    return managed.length !== parts.filter(p => !isAmfFrcSpec(p) && !isD3d11FormatSpec(p)).length + (wantFormat ? 1 : 0) + 1;
+  }
+  // 未启用 amf_frc 时，链里不应残留任何受管 amf_frc。
+  if (amfEntries.some(e => isManagedVfLabel(e.label))) return true;
+  return managed.length !== parts.length;
+}
+
+/** 原子替换某一类（vf/af）由播放器管理的滤镜链；失败回滚，绝不让 mpv 留下重复的 amf_frc。 */
 async function applyManagedFilterChain(kind, parts) {
   if (!mpv || !mpv.ready) return;
   if (!Array.isArray(parts)) parts = splitTopLevelFilters(parts);
   const gen = ++managedFilterState.gen;
   const specs = labelFilterParts(parts, kind, gen);
-  let oldLabels = kind === 'vf' ? managedFilterState.vfLabels.slice() : managedFilterState.afLabels.slice();
-  // AMD FRC 有状态且不支持同时存在两个 amf_frc 实例：重建含 amf_frc 的视频链时，
-  // 先移除旧的 amf_frc / format=d3d11 再追加新滤镜，避免瞬时双实例导致插帧叠倍或初始化失败。
-  const newHasAmf = kind === 'vf' && specs.some(it => /^amf_frc(?:=|$)/i.test(it.spec));
-  if (newHasAmf && kind === 'vf' && managedFilterState.vfItems.length) {
-    const keepItems = [];
-    for (const it of managedFilterState.vfItems) {
-      if (/^(?:amf_frc(?:=|$)|format=d3d11$)/i.test(it.spec)) {
-        await mpv.command('vf', 'remove', '@' + it.label).catch(() => {});
-      } else keepItems.push(it);
+  if (kind !== 'vf') {
+    let oldLabels = managedFilterState.afLabels.slice();
+    const added = [];
+    try {
+      for (const it of specs) {
+        await mpv.command('af', 'add', `@${it.label}:${it.spec}`);
+        added.push(it.label);
+      }
+    } catch (e) {
+      for (const label of added) await mpv.command('af', 'remove', '@' + label).catch(() => {});
+      throw e;
     }
-    managedFilterState.vfItems = keepItems;
-    managedFilterState.vfLabels = keepItems.map(it => it.label);
-    oldLabels = keepItems.map(it => it.label);
+    for (const label of oldLabels) await mpv.command('af', 'remove', '@' + label).catch(() => {});
+    managedFilterState.afLabels = specs.map(s => s.label);
+    return;
   }
+
+  const actual = await readMpvVfEntries();
+  const actualManagedLabels = actual.map(e => String(e.label || '')).filter(isManagedVfLabel);
+  const trackedLabels = managedFilterState.vfLabels.slice();
+  const newLabels = specs.map(s => s.label);
+  const staleLabels = Array.from(new Set([...actualManagedLabels, ...trackedLabels]))
+    .filter(label => !newLabels.includes(label));
+  const newHasAmf = specs.some(it => isAmfFrcSpec(it.spec));
+
+  if (newHasAmf) {
+    // 用户自己写在 mpv.conf/脚本里的未受管 amf_frc 不能动，也不能在旁边再叠一个。
+    const unmanagedAmf = actual.filter(e => vfEntryIsAmf(e) && !isManagedVfLabel(e.label));
+    if (unmanagedAmf.length) {
+      throw new Error('检测到未受播放器管理的 amf_frc 滤镜（请检查 mpv.conf 并移除），已取消重复挂载');
+    }
+    // 含 amf_frc 的链统一做干净重建：先彻底清掉所有旧受管滤镜并确认 mpv 实际链已清空，
+    // 再按顺序追加 format=d3d11（如需）和唯一一个 amf_frc。
+    if (staleLabels.length) {
+      await removeManagedVfLabels(staleLabels);
+      const cleared = await waitManagedVfCleared([]);
+      if (!cleared) {
+        const left = await readMpvVfEntries();
+        const leftCount = left.filter(e => isManagedVfLabel(e.label) && vfEntryIsAmf(e)).length;
+        throw new Error(`旧的 amf_frc 滤镜未能移除（残留 ${leftCount} 个），已拒绝重复挂载`);
+      }
+    }
+    const beforeAdd = await readMpvVfEntries();
+    const amfLeft = beforeAdd.filter(e => isManagedVfLabel(e.label) && vfEntryIsAmf(e));
+    if (amfLeft.length) {
+      throw new Error(`旧的 amf_frc 滤镜仍存在（${amfLeft.length} 个），已拒绝重复挂载`);
+    }
+    const added = [];
+    try {
+      for (const it of specs) {
+        await mpv.command('vf', 'add', `@${it.label}:${it.spec}`);
+        added.push(it.label);
+      }
+    } catch (e) {
+      for (const label of added) await mpv.command('vf', 'remove', '@' + label).catch(() => {});
+      throw e;
+    }
+    let amfCount = -1;
+    for (let pass = 0; pass < 4; pass++) {
+      const finalVf = await readMpvVfEntries();
+      amfCount = finalVf.filter(vfEntryIsAmf).length;
+      if (amfCount === 1) break;
+      if (pass < 3) await new Promise(res => setTimeout(res, 50));
+    }
+    if (amfCount !== 1) {
+      for (const label of added) await mpv.command('vf', 'remove', '@' + label).catch(() => {});
+      throw new Error(`amf_frc 滤镜链数量异常（实际 ${amfCount} 个），已回滚本次挂载`);
+    }
+    managedFilterState.vfLabels = newLabels;
+    managedFilterState.vfItems = specs.map(s => ({ label: s.label, spec: s.spec }));
+    return;
+  }
+
+  // 普通视频链：先加新滤镜再移除旧标签，避免外部滤镜切换时画面短暂中断。
+  // 旧标签取实际链与记录状态的并集，纠正之前可能出现的状态漂移。
   const added = [];
   try {
     for (const it of specs) {
-      await mpv.command(kind, 'add', `@${it.label}:${it.spec}`);
+      await mpv.command('vf', 'add', `@${it.label}:${it.spec}`);
       added.push(it.label);
     }
   } catch (e) {
-    for (const label of added) await mpv.command(kind, 'remove', '@' + label).catch(() => {});
+    for (const label of added) await mpv.command('vf', 'remove', '@' + label).catch(() => {});
     throw e;
   }
-  for (const label of oldLabels) await mpv.command(kind, 'remove', '@' + label).catch(() => {});
-  const nextLabels = specs.map(s => s.label);
-  if (kind === 'vf') {
-    managedFilterState.vfLabels = nextLabels;
-    managedFilterState.vfItems = specs.map(s => ({ label: s.label, spec: s.spec }));
-  } else managedFilterState.afLabels = nextLabels;
+  if (staleLabels.length) {
+    await removeManagedVfLabels(staleLabels);
+    const actualAfter = await readMpvVfEntries();
+    const leftover = actualAfter
+      .map(e => String(e.label || ''))
+      .filter(label => isManagedVfLabel(label) && !newLabels.includes(label));
+    if (leftover.length) await removeManagedVfLabels(leftover);
+  }
+  managedFilterState.vfLabels = newLabels;
+  managedFilterState.vfItems = specs.map(s => ({ label: s.label, spec: s.spec }));
 }
 
 /** 临时挂载再移除滤镜，用于保存前校验；不改动当前正在使用的标签链。 */
@@ -1247,17 +1478,24 @@ async function testManagedFilterParts(kind, parts) {
 }
 
 /** 把 external 滤镜 + AMD 插帧 + 响度归一化同步到 mpv；值没变化时跳过，保留 mpv.conf 里的基础滤镜。 */
-async function applyFiltersToMpv(external, audio, video, amdOpts) {
+async function applyFiltersToMpv(external, audio, video, amdOpts, options = {}) {
   if (!mpv || !mpv.ready) return;
-  const vParts = splitTopLevelFilters(external && external.videoFilters);
-  if (amdOpts && amdOpts.enabled && amdOpts.spec) {
-    if (amdOpts.upload) vParts.push('format=d3d11');
-    vParts.push(amdOpts.spec);
-  }
-  const vfKey = JSON.stringify(vParts);
-  if (vfKey !== managedFilterState.vfKey) {
-    await applyManagedFilterChain('vf', vParts);
-    managedFilterState.vfKey = vfKey;
+  if (!options.skipVideo) {
+    const vParts = splitTopLevelFilters(external && external.videoFilters);
+    if (amdOpts && amdOpts.enabled && amdOpts.spec) {
+      if (amdOpts.upload) vParts.push('format=d3d11');
+      vParts.push(amdOpts.spec);
+    }
+    const vfKey = JSON.stringify(vParts);
+    let needApply = vfKey !== managedFilterState.vfKey;
+    if (!needApply && (vParts.some(isAmfFrcSpec) || vParts.some(isD3d11FormatSpec) || /amf_frc/i.test(managedFilterState.vfKey || ''))) {
+      // 键没变也要核对 mpv 实际链：旧版本可能遗留了重复的 amf_frc，发现后立即自愈重建。
+      needApply = await vfChainNeedsRepair(vParts);
+    }
+    if (needApply) {
+      await applyManagedFilterChain('vf', vParts);
+      managedFilterState.vfKey = vfKey;
+    }
   }
   const afChain = composeAudioFilterChain(external, audio);
   if (afChain !== managedFilterState.afKey) {
@@ -1304,9 +1542,10 @@ async function syncAmdFrcNow(showToast) {
   ]);
   const hasVideo = Array.isArray(tracks) && tracks.some(t => t && t.type === 'video' && t.selected);
   const spec = amdFrcFilterSpec(s.video);
-  if (!loadedPath || !hasVideo) {
-    // 等待视频加载或纯音频文件：先保持普通滤镜链，避免空闲挂载 amf_frc。
-    await applyFiltersToMpv(ext, s.audio, s.video, null).catch(() => {});
+  if (fileLoading || !loadedPath || !hasVideo) {
+    // 文件加载中或纯音频文件：保留已有滤镜链（尤其不要反复拆装正在工作的 amf_frc），
+    // 只同步音频链；等文件真正加载完成后再由 file-loaded 的同步精确处理视频链。
+    await applyFiltersToMpv(ext, s.audio, s.video, null, { skipVideo: true }).catch(() => {});
     amdFrcRuntime = { state: 'pending', error: '', filter: spec, upload: false };
     return;
   }
@@ -1716,15 +1955,23 @@ function handleVideoDoubleClick() {
     }
     // 空闲包括「刚启动还没播任何文件」和「用户按过停止」。
     // 两者都优先重播最近一次文件，mpv 会自动按 watch_later 续播上次的播放点。
-    const recent = config.getRecentFiles().find(f => fs.existsSync(f) || URL_RE.test(f));
+    const candidates = config.getRecentFiles();
     stoppedByUser = false;
-    if (recent) {
-      lastDoubleClickAction = 'replay';
-      openFiles([recent]);
-      return;
-    }
-    lastDoubleClickAction = 'open';
-    pickMediaFiles().then(files => { if (files.length) openFiles(files); }).catch(() => {});
+    (async () => {
+      for (const entry of candidates) {
+        const resolved = await resolvePlayableRecent(entry);
+        if (!resolved) continue;
+        lastDoubleClickAction = 'replay';
+        openFiles([resolved]);
+        return;
+      }
+      lastDoubleClickAction = 'open';
+      const files = await pickMediaFiles();
+      if (files.length) openFiles(files);
+    })().catch(() => {
+      lastDoubleClickAction = 'open';
+      pickMediaFiles().then(files => { if (files.length) openFiles(files); }).catch(() => {});
+    });
   }).catch(() => {
     lastDoubleClickAction = 'open';
     pickMediaFiles().then(files => { if (files.length) openFiles(files); }).catch(() => {});
@@ -1994,8 +2241,10 @@ async function clearPlayback() {
   lastPlaybackPos = 0;
   lastPlaybackPaused = false;
   suppressResumeRewind = false;
+  const fileAtStop = currentFile;
   if (mpv && mpv.ready && config.get('playback').rememberPos) {
     try { await mpv.savePosition(); } catch (e) { /* 无文件时忽略 */ }
+    try { await saveNasResumePosition(fileAtStop); } catch (e) { /* 忽略 */ }
   }
   currentFile = '';
   updateTitle();
@@ -2357,12 +2606,13 @@ function registerIpc() {
     return videoContainer.simulateRealDoubleClick();
   });
   ipcMain.handle('app:get-recent-files', () => config.getRecentFiles());
-  ipcMain.handle('app:replay-recent', (_e, index) => {
+  ipcMain.handle('app:replay-recent', async (_e, index) => {
     const list = config.getRecentFiles();
     const target = Number.isInteger(index) ? list[index] : list[0];
     if (!target) return false;
-    if (!fs.existsSync(target) && !URL_RE.test(target)) return false;
-    openFiles([target]);
+    const resolved = await resolvePlayableRecent(target);
+    if (!resolved) return false;
+    openFiles([resolved]);
     return true;
   });
   // 重播当前（最近一次加载的）文件：用于 keep-open=no 播完后按播放键从头开始。
@@ -2579,11 +2829,16 @@ app.on('before-quit', event => {
   }
   event.preventDefault();
   quitting = true;
-  mpv.quit(remember).finally(() => {
+  const finishQuit = () => mpv.quit(remember).finally(() => {
     if (videoContainer) videoContainer.destroy();
     nas.closeProxy();
     // 有已暂存的更新时，拉起独立 helper 等进程退出后替换文件并重启。
     launchUpdateHelper();
     app.exit();
   });
+  if (remember) {
+    Promise.resolve().then(() => saveNasResumePosition()).catch(() => {}).finally(finishQuit);
+  } else {
+    finishQuit();
+  }
 });

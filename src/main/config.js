@@ -38,7 +38,9 @@ const DEFAULT_SETTINGS = {
     rememberPos: true,
     speed: 1,
     keepOpen: true,
-    recentFiles: []       // 最近播放的文件路径（最新在前，最多 20 条）
+    recentFiles: [],      // 最近播放的文件路径（最新在前，最多 20 条）
+    // 网络存储（SMB/WebDAV）稳定续播位置：key 为稳定来源（UNC 或 mpcq-nas://...），避免 WebDAV 临时代理地址变化后丢进度。
+    resumePositions: {}
   },
   video: {
     hwdec: 'auto',         // no | auto | auto-safe | d3d11va | nvdec | cuda
@@ -418,6 +420,51 @@ class ConfigManager {
   }
 
   getRecentFiles() { return (this.settings.playback.recentFiles || []).slice(); }
+
+  /** 读取某个稳定来源保存的续播位置；没有有效记录时返回 null。 */
+  getResumePosition(key) {
+    if (!key) return null;
+    const map = this.settings.playback.resumePositions || {};
+    const rec = map[key];
+    if (!rec || typeof rec !== 'object') return null;
+    if (typeof rec.pos !== 'number' || !Number.isFinite(rec.pos) || rec.pos <= 0.05) return null;
+    return rec;
+  }
+
+  /** 保存续播位置（最多保留 100 条，按更新时间淘汰最旧记录）。 */
+  setResumePosition(key, pos, duration) {
+    if (!key || typeof pos !== 'number' || !Number.isFinite(pos) || pos <= 0.05) return;
+    if (!this.settings.playback.resumePositions || typeof this.settings.playback.resumePositions !== 'object') {
+      this.settings.playback.resumePositions = {};
+    }
+    const map = this.settings.playback.resumePositions;
+    map[key] = {
+      pos: Math.round(pos * 1000) / 1000,
+      duration: (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) ? duration : 0,
+      updatedAt: Date.now()
+    };
+    const keys = Object.keys(map);
+    if (keys.length > 100) {
+      keys.sort((a, b) => (Number(map[a] && map[a].updatedAt) || 0) - (Number(map[b] && map[b].updatedAt) || 0));
+      for (const oldKey of keys.slice(0, keys.length - 100)) delete map[oldKey];
+    }
+    try {
+      ensureDir(DATA_DIR);
+      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(this.settings, null, 2), 'utf8');
+    } catch (e) { /* 设置写失败不影响播放 */ }
+  }
+
+  /** 清除某个来源的续播位置（例如播到片尾或用户关闭记忆后）。 */
+  clearResumePosition(key) {
+    if (!key) return;
+    const map = this.settings.playback.resumePositions;
+    if (!map || typeof map !== 'object' || !(key in map)) return;
+    delete map[key];
+    try {
+      ensureDir(DATA_DIR);
+      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(this.settings, null, 2), 'utf8');
+    } catch (e) { /* 忽略 */ }
+  }
 
   openConfigDir() { return this.getMpvConfigDir(); }
 }

@@ -75,7 +75,13 @@ class ContextMenu {
     const recent = (this.h.getRecent && this.h.getRecent()) || [];
     const recentItems = recent.length
       ? recent.slice(0, 10).map((f, i) => {
-        const label = /^[a-z][a-z0-9+.-]*:\/\//i.test(f) ? f : (String(f).split(/[\\/]/).pop() || f);
+        let label;
+        if (/^mpcq-nas:\/\//i.test(f)) {
+          try { label = decodeURIComponent(String(f).split('/').pop() || f); }
+          catch (e) { label = String(f); }
+        } else {
+          label = /^[a-z][a-z0-9+.-]*:\/\//i.test(f) ? f : (String(f).split(/[\\/]/).pop() || f);
+        }
         return this.item(label.length > 56 ? label.slice(0, 26) + '…' + label.slice(-27) : label, `recent:${i}`);
       })
       : [this.item('暂无最近播放', 'noop', false)];

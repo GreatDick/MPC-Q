@@ -800,6 +800,108 @@ async function resolveFolder(id, relPath) {
   return { ok: true, urls, count: urls.length, titles: files.map(f => f.name) };
 }
 
+// ---------- 最近播放 / 续播：稳定来源 ----------
+const NAS_RECENT_SCHEME = 'mpcq-nas://';
+
+/**
+ * 把当前正在播放的地址转换成可长期保存的“最近播放”条目：
+ * - SMB UNC 路径本身稳定，直接保存；
+ * - WebDAV 本机代理地址包含每次启动都会变化的端口和令牌，转换成 mpcq-nas://<连接ID>/<相对路径>，
+ *   重放时再通过已保存的连接重新生成有效代理地址。
+ */
+function toRecentSource(value) {
+  const v = String(value || '').trim();
+  if (!v) return '';
+  if (/^\\\\/.test(v)) return v;
+  if (isNasProxyUrl(v)) {
+    try {
+      const u = new URL(v);
+      const parts = u.pathname.split('/').filter(Boolean); // dav / token / connId / ...segs
+      if (parts[0] === 'dav' && parts[1] === PROXY_TOKEN && parts[2]) {
+        const connId = decodeURIComponent(parts[2]);
+        const segs = parts.slice(3).map(seg => encodeURIComponent(decodeURIComponent(seg)));
+        return `${NAS_RECENT_SCHEME}${encodeURIComponent(connId)}${segs.length ? '/' + segs.join('/') : ''}`;
+      }
+    } catch (e) { /* 非法或非代理地址，按原值返回 */ }
+  }
+  return v;
+}
+
+function parseRecentNasRef(value) {
+  const s = String(value || '');
+  if (!s.startsWith(NAS_RECENT_SCHEME)) return null;
+  const rest = s.slice(NAS_RECENT_SCHEME.length);
+  const slash = rest.indexOf('/');
+  const idPart = slash >= 0 ? rest.slice(0, slash) : rest;
+  const relPart = slash >= 0 ? rest.slice(slash + 1) : '';
+  try {
+    const id = decodeURIComponent(idPart);
+    if (!id) return null;
+    const segs = relPart.split('/').filter(Boolean).map(seg => decodeURIComponent(seg));
+    const relPath = segs.join('/');
+    if (!relPath) return null;
+    return { id, relPath };
+  } catch (e) { return null; }
+}
+
+function parseSmbUnc(value) {
+  const m = /^\\\\([^\\/]+)\\([^\\/]+)(?:\\(.*))?$/.exec(String(value || ''));
+  if (!m) return null;
+  return { host: m[1], share: m[2], rest: m[3] || '' };
+}
+
+/**
+ * 解析最近播放条目：
+ * - mpcq-nas://...：按连接找到当前协议/凭据，重新生成可播放地址；
+ * - SMB UNC：若保存过对应连接则先恢复 SMB 会话（凭据会话重启后需要重新 net use）；
+ * - 其它本地路径/URL 不在这里处理（返回 ok:false 交给调用方按普通条目判断）。
+ */
+async function resolveRecent(ref) {
+  const v = String(ref || '').trim();
+  if (!v) return { ok: false, error: '最近播放地址为空' };
+  if (v.startsWith(NAS_RECENT_SCHEME)) {
+    const parsed = parseRecentNasRef(v);
+    if (!parsed) return { ok: false, error: '最近播放的网络存储地址无效' };
+    const conn = getRuntimeConnection(parsed.id);
+    if (!conn) return { ok: false, error: '对应的网络存储连接已被删除' };
+    let rel;
+    try { rel = normalizeRelPath(parsed.relPath); } catch (e) { rel = ''; }
+    if (!rel) return { ok: false, error: '最近播放的文件路径无效' };
+    const name = rel.split('/').pop();
+    if (!mediaType(name)) return { ok: false, error: '最近播放的文件类型不受支持' };
+    try {
+      let url;
+      if (conn.protocol === 'webdav') {
+        url = await proxyUrlFor(conn, rel);
+      } else {
+        await ensureSmbSession(conn);
+        url = buildSmbUnc(conn, rel);
+        if (!fs.existsSync(url)) return { ok: false, error: '文件已不存在或无法访问：' + name };
+      }
+      return { ok: true, url, title: name, protocol: conn.protocol };
+    } catch (e) {
+      return { ok: false, error: (e && e.message) ? e.message : String(e) };
+    }
+  }
+  if (/^\\\\/.test(v)) {
+    const unc = parseSmbUnc(v);
+    if (!unc) return { ok: false, error: 'SMB 路径格式无效' };
+    const matches = loadRaw().map(toRuntime).filter(c => c.protocol === 'smb' &&
+      String(c.host || '').toLowerCase() === unc.host.toLowerCase() &&
+      String(c.share || '').toLowerCase() === unc.share.toLowerCase());
+    if (matches.length) {
+      let lastErr = null;
+      for (const conn of matches) {
+        try { await ensureSmbSession(conn); lastErr = null; break; } catch (e) { lastErr = e; }
+      }
+      if (lastErr) return { ok: false, error: (lastErr && lastErr.message) ? lastErr.message : String(lastErr) };
+    }
+    if (!fs.existsSync(v)) return { ok: false, error: '文件已不存在或无法访问：' + path.win32.basename(v) };
+    return { ok: true, url: v, title: path.win32.basename(v), protocol: 'smb' };
+  }
+  return { ok: false, error: '不是网络存储条目' };
+}
+
 module.exports = {
   listConnections,
   saveConnection,
@@ -810,6 +912,9 @@ module.exports = {
   resolveFolder,
   isNasUrl,
   isNasProxyUrl,
+  toRecentSource,
+  resolveRecent,
+  parseRecentNasRef,
   closeProxy,
   // 便于单元测试/诊断
   _internal: { mediaType, normalizeRelPath, parseDavMultistatus, xmlDecode, mergeInput, proxyUrlFor }

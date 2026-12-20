@@ -227,6 +227,26 @@ async function openMediaAndWait(ws) {
       String(a1.filter || '').includes('indicator=yes'),
       JSON.stringify({ filter: a1.filter, state: a1.state }));
 
+    // 重复打开/切换文件与更改档位：每条视频链最多只能有一个 amf_frc，绝不能叠成 2 倍/4 倍插帧。
+    const countAmfFrc = p => (Array.isArray(p && p.vf) ? p.vf : [])
+      .filter(f => /amf_frc/i.test(String((f && (f.name || f.filter)) || ''))).length;
+    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+    await sleep(1700);
+    const pReload = await props(ws, ['vf', 'vo-configured', 'time-pos']);
+    const stReload = await renderStatus(ws);
+    const countReload = countAmfFrc(pReload);
+    check('重复加载/切换文件后 mpv 中最多只有一个 amf_frc 实例',
+      !!pReload['vo-configured'] && countReload <= 1 && (stReload.amdFrc.state !== 'active' || countReload === 1),
+      JSON.stringify({ count: countReload, state: stReload.amdFrc.state, vf: pReload.vf }));
+    r = await apply2({ video: { amdFrc: { profile: 'super' } } });
+    await sleep(1800);
+    const pChanged = await props(ws, ['vf', 'vo-configured']);
+    const stChanged = await renderStatus(ws);
+    const countChanged = countAmfFrc(pChanged);
+    check('更改 AMD 插帧档位后仍只有一个 amf_frc 实例',
+      r === 'OK' && !!pChanged['vo-configured'] && countChanged <= 1 && (stChanged.amdFrc.state !== 'active' || countChanged === 1),
+      JSON.stringify({ r, count: countChanged, state: stChanged.amdFrc.state, vf: pChanged.vf }));
+
     // 播放中关闭 AMD 插帧：恢复普通滤镜链，配置与 mpv 都不残留
     r = await apply2({ video: { amdFrc: { enabled: false } } });
     await waitFor(async () => { const s = await renderStatus(ws); return s.ready ? s : null; }, 12000, 300);
@@ -246,7 +266,7 @@ async function openMediaAndWait(ws) {
     const stored = JSON.parse(fs.readFileSync(settingsFile(APPDATA2), 'utf8'));
     check('重启后 AMD 插帧配置保持持久化（关闭状态与其它子项不丢失）',
       savedAfterRestart.video.amdFrc && savedAfterRestart.video.amdFrc.enabled === false &&
-      stored.video.amdFrc.profile === 'high' && stored.video.amdFrc.mvSearch === 'performance' &&
+      stored.video.amdFrc.profile === 'super' && stored.video.amdFrc.mvSearch === 'performance' &&
       stored.video.amdFrc.fallback === true && stored.video.amdFrc.indicator === true,
       JSON.stringify(savedAfterRestart.video.amdFrc));
   } catch (e) {

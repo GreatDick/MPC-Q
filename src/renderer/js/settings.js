@@ -799,7 +799,10 @@ class SettingsPanel {
       // 设置窗口只提交相对打开时快照真正发生变化的字段（深比较）。
       // 这样不会用旧快照覆盖主窗口独立维护的最近播放/窗口位置，也不会把主窗口刚改过的渲染器/循环模式写回旧值。
       const payload = diffSettings(this.baseSettings || {}, this.settings || {}) || {};
-      if (payload.playback) delete payload.playback.recentFiles;
+      if (payload.playback) {
+        delete payload.playback.recentFiles;
+        delete payload.playback.resumePositions;
+      }
       if (payload.general) delete payload.general.windowBounds;
       // 主进程会校验外部滤镜/解码器/渲染器；无效时抛出错误，此时保留设置窗口与用户输入，方便修改。
       this.settings = await this.api.setSettings(payload);
