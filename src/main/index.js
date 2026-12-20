@@ -558,11 +558,18 @@ function buildStartupOptions(mode) {
   if (gpuApi !== 'auto') args.push(`--gpu-api=${gpuApi}`);
   if (gpuContext !== 'auto') args.push(`--gpu-context=${gpuContext}`);
   args.push(...extraArgs);
-  if (mode === 'configured' && amdOn) {
-    // 追加在 extraArgs 之后，保证 AFMF 必需的 D3D11 参数不会被用户额外参数覆盖。
-    args.push(`--vo=${vo}`, `--gpu-api=${gpuApi}`, `--gpu-context=${gpuContext}`, '--gpu-hwdec-interop=d3d11va');
-    const amdInfo = getAmdSupportInfo();
-    if (amdInfo.adapters.length) args.push(`--d3d11-adapter=${amdInfo.adapters[0].name}`);
+  if (amdOn) {
+    // 仅在启用 AFMF 时记录 mpv 警告/错误日志，用于把 amf_frc 初始化失败的真实原因展示给用户。
+    args.push(`--log-file=${amdFrcLogPath()}`, '--msg-level=all=warn');
+    if (mode === 'configured') {
+      // 追加在 extraArgs 之后，保证 AFMF 必需的 D3D11 参数不会被用户额外参数覆盖。
+      args.push(`--vo=${vo}`, `--gpu-api=${gpuApi}`, `--gpu-context=${gpuContext}`, '--gpu-hwdec-interop=d3d11va');
+      const amdInfo = getAmdSupportInfo();
+      if (amdInfo.adapters.length) {
+        // 适配器名称直接来自 mpv 的 DXGI 枚举，与 --d3d11-adapter 的匹配规则完全一致。
+        args.push(`--d3d11-adapter=${amdInfo.adapters[0].name}`);
+      }
+    }
   }
   return { mode, vo, gpuApi, gpuContext, args };
 }
@@ -588,6 +595,10 @@ function startMpvInstance() {
   amdFrcRuntime = { state: 'off', error: '', filter: '', upload: false };
   amdFrcLastFailureToast = '';
   lastVfFps = null;
+  if (amdFrcConfig(config.get().video).enabled) {
+    // 清空上一次会话的日志，失败时只读取本次进程的报错。
+    try { fs.rmSync(amdFrcLogPath(), { force: true }); } catch (e) {}
+  }
   bindMpvEvents(controller);
   controller.start({
     mpvExe: exe,
@@ -642,7 +653,9 @@ function getRenderStatus() {
       driverReady: amdInfo.adapters.length > 0,
       adapters: amdInfo.adapters.map(a => a.name),
       adapter: amdInfo.adapters.length ? amdInfo.adapters[0].name : '',
-      detectedDisplayAdapters: amdInfo.hardware.map(a => a.name),
+      detectedDisplayAdapters: (amdInfo.detected && amdInfo.detected.length)
+        ? amdInfo.detected
+        : amdInfo.hardware.map(a => a.name),
       filterAvailable: amdInfo.filterAvailable,
       reason: amdInfo.reason || ''
     }
@@ -962,6 +975,53 @@ function amdFrcConfig(video) {
   };
 }
 
+/** 启用 AFMF 时 mpv 的日志路径，用于读取 amf_frc 初始化失败的真实错误。 */
+function amdFrcLogPath() {
+  return path.join(DATA_DIR, 'mpv-amdfrc.log');
+}
+
+/** 从本次 mpv 日志尾部提取与 amf_frc / D3D11 初始化相关的错误行。 */
+function readAmdFrcLogError() {
+  try {
+    const file = amdFrcLogPath();
+    if (!fs.existsSync(file)) return '';
+    const st = fs.statSync(file);
+    if (!st.size) return '';
+    const size = Math.min(st.size, 128 * 1024);
+    const buf = Buffer.alloc(size);
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, size, st.size - size); } finally { fs.closeSync(fd); }
+    const lines = buf.toString('utf8').split(/\r?\n/).filter(Boolean);
+    const relevant = [];
+    for (let i = lines.length - 1; i >= 0 && relevant.length < 3; i--) {
+      const s = lines[i].trim();
+      if (!s) continue;
+      if (/Configuration:|List of enabled features|Command line options|Setting option|Run command:|libavfilter\s+\d/i.test(s)) continue;
+      if (!/\[(?:e|f)\]|amf|AMF|frc|FRC|d3d11|Failed|failed|Unsupported|unsupported|Unable|unable/i.test(s)) continue;
+      const m = s.match(/^\[\s*[\d.]+\]\[([a-z])\]\[([^\]]+)\]\s*(.*)$/i);
+      const msg = m ? `${m[2]}: ${m[3]}` : s;
+      const clean = msg.replace(/\s+/g, ' ').trim();
+      if (!clean || relevant.includes(clean)) continue;
+      relevant.unshift(clean);
+    }
+    return relevant.join('；').slice(0, 320);
+  } catch (e) {
+    return '';
+  }
+}
+
+/** 把 amf_frc 的底层错误翻译成用户能照着处理的提示。 */
+function describeAmdFrcFailure(detail) {
+  const d = String(detail || '');
+  if (/Failed to load AMF library|amfrt|AMF library/i.test(d)) {
+    return '未找到 AMD AMF 运行时（amfrt64.dll）。请安装完整版 AMD 驱动（Radeon Software / Adrenalin），不要使用 Windows 自动更新安装的基础驱动或“仅驱动”安装';
+  }
+  if (/unsupported|not supported|not compatible|Failed to create|hwdevice|d3d11va-zero-copy/i.test(d)) {
+    return '当前 AMD 显卡/驱动未能完成 D3D11 硬件帧处理；请确认显卡支持 AFMF（Radeon RX 6000/7000/9000 等较新型号）、已安装完整 Adrenalin 驱动，并且没有被其他程序占用或禁用相关 AMD 功能';
+  }
+  return '需要支持 AFMF 的 AMD 显卡与完整驱动（Radeon Software / Adrenalin），并使用 AMD 显卡进行 D3D11 渲染';
+}
+
 /** 生成 amf_frc 滤镜参数（只写非默认项，避免配置噪音）。 */
 function amdFrcFilterSpec(video) {
   const c = amdFrcConfig(video);
@@ -996,70 +1056,88 @@ function mpvSupportsAmfFrc(exe) {
   }
 }
 
+/** 列出 mpv（libplacebo / DXGI）实际能看到的 D3D11 适配器，返回 vendor 与精确 description。 */
+function listDxgiAdapters(exe) {
+  try {
+    if (!exe || !fs.existsSync(exe)) return [];
+    const r = spawnSync(exe, [
+      '--no-config', '--vo=gpu-next', '--gpu-api=d3d11', '--d3d11-adapter=help', '--idle=yes', '--msg-level=all=info'
+    ], { timeout: 8000, windowsHide: true, encoding: 'utf8' });
+    const text = `${(r && r.stdout) || ''}\n${(r && r.stderr) || ''}`;
+    const out = [];
+    const seen = new Set();
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/Adapter\s+\d+:\s*vendor:\s*(\d+),\s*description:\s*(.+?)\s*$/i);
+      if (!m) continue;
+      const vendor = Number(m[1]);
+      const description = m[2].trim();
+      const key = `${vendor}|${description}`;
+      if (!description || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ vendor, description });
+    }
+    return out;
+  } catch (e) {
+    return [];
+  }
+}
+
+/** 多 AMD 显卡时优先选独显（RX / PRO 命名），避免默认选中不支持 AFMF 的老核显。 */
+function amdAdapterRank(name) {
+  const s = String(name || '');
+  let score = 0;
+  if (/\bRX\s*\d{3,4}\b/i.test(s) || /\bRadeon\s+PRO\b/i.test(s) || /\bFirePro\b/i.test(s)) score += 10;
+  if (/\(TM\)\s*RX\s*\d/i.test(s)) score += 6;
+  if (/\b(?:Graphics|Vega|R[579]\s|RX\s*(?:4|5)\d\d)\b/i.test(s) && !/\bRX\s*(?:6|7|8|9)\d\d/i.test(s)) score -= 4;
+  return score;
+}
+
 /**
- * 检测本机真正的 AMD 显卡（硬件 + 已安装 AMD 驱动）。
- * 关键：不能只看 PCI VEN_1002——Windows Server / 虚拟机里可能只有「Microsoft 基本显示适配器」，
- * 这种环境下 AMD 驱动接口（AMF FRC）不存在，必须如实报告不可用，不能给一个假开关。
+ * 检测本机 mpv 实际可用的 AMD 显卡：直接用 mpv 自己的 D3D11 DXGI 枚举
+ * （`--d3d11-adapter=help`），拿到与 `--d3d11-adapter=<name>` 完全一致的 description 与 vendor。
+ * 之前通过 PowerShell/WMI 取显卡名再拼 `--d3d11-adapter`，名称与 DXGI description 不一致
+ * （或 PowerShell 被策略/编码影响）时，混合显卡机器会选错适配器或误判不可用。
  */
-function getAmdSupportInfo(force) {
+function getAmdSupportInfo(force, exeOverride) {
   const fakeName = process.env.MPCQ_TEST_FAKE_AMD;
-  const filterAvailable = mpvSupportsAmfFrc(platformMpv());
+  const exe = exeOverride || platformMpv();
+  const filterAvailable = mpvSupportsAmfFrc(exe);
   if (fakeName) {
     const name = fakeName === '1' ? 'AMD Radeon RX 7900 XTX' : fakeName;
     return {
       at: Date.now(),
+      exe,
       hardware: [{ name, pnp: 'PCI\\VEN_1002' }],
       adapters: [{ name, pnp: 'PCI\\VEN_1002' }],
+      detected: [name],
       reason: '',
       filterAvailable,
       fake: true
     };
   }
-  if (!force && amdAdapterCache && Date.now() - amdAdapterCache.at < 30000) {
+  if (!force && amdAdapterCache && amdAdapterCache.exe === exe && Date.now() - amdAdapterCache.at < 30000) {
     // 每次刷新 filterAvailable（可能有缓存，开销极小），适配器列表用 30 秒缓存。
     return { ...amdAdapterCache, filterAvailable };
   }
-  const info = { at: Date.now(), hardware: [], adapters: [], reason: '', filterAvailable };
+  const info = { at: Date.now(), exe, hardware: [], adapters: [], detected: [], reason: '', filterAvailable };
   if (process.platform !== 'win32') {
     info.reason = 'AMD 插帧（AFMF）仅支持 Windows';
     amdAdapterCache = info;
     return info;
   }
-  try {
-    const ps = "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " +
-      'Get-CimInstance Win32_VideoController | Select-Object Name,PNPDeviceID,AdapterCompatibility,DriverProviderName | ConvertTo-Json -Compress';
-    const encoded = Buffer.from(ps, 'utf16le').toString('base64');
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
-      timeout: 7000, windowsHide: true, encoding: 'utf8'
-    });
-    const text = String((r && r.stdout) || '').trim();
-    if (!text) throw new Error((r && r.stderr ? String(r.stderr).slice(0, 200) : '无输出'));
-    let raw;
-    try { raw = JSON.parse(text); } catch (e) {
-      const start = text.indexOf('['), startObj = text.indexOf('{');
-      const idx = start >= 0 && (startObj < 0 || start < startObj) ? start : startObj;
-      raw = idx >= 0 ? JSON.parse(text.slice(idx)) : [];
-    }
-    const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
-    for (const a of list) {
-      const name = String((a && a.Name) || '').trim();
-      const pnp = String((a && a.PNPDeviceID) || '');
-      const compat = String((a && a.AdapterCompatibility) || '');
-      const provider = String((a && a.DriverProviderName) || '');
-      const amdHw = /VEN_1002/i.test(pnp) || /AMD|Radeon/i.test(name) || /AMD|Radeon/i.test(compat);
-      if (!amdHw) continue;
-      info.hardware.push({ name, pnp });
-      const basic = /Microsoft|基本显示|Basic Display/i.test(name) || /Microsoft/i.test(provider) || !name;
-      const realAmdDriver = !basic && (/AMD|Radeon/i.test(name) || /AMD|Advanced Micro Devices|Radeon/i.test(provider) || /AMD|Advanced Micro Devices|Radeon/i.test(compat));
-      if (realAmdDriver) info.adapters.push({ name, pnp });
-    }
-    if (!info.hardware.length) info.reason = '未检测到 AMD 显卡硬件';
-    else if (!info.adapters.length) {
-      const shown = info.hardware.map(h => h.name || '未知设备').filter(Boolean).join('、');
-      info.reason = `检测到 AMD 显卡硬件（${shown}），但当前未安装可用的 AMD 显卡驱动，无法使用 AMD 插帧（AFMF）`;
-    }
-  } catch (e) {
-    info.reason = '无法读取显卡驱动信息：' + String((e && e.message) || e).split(/\r?\n/)[0].slice(0, 120);
+  const dxgi = listDxgiAdapters(exe);
+  info.detected = dxgi.map(a => a.description);
+  const amd = dxgi
+    .filter(a => a.vendor === 0x1002 && !/Microsoft|Basic Render|Remote Display/i.test(a.description))
+    .map(a => ({ name: a.description, pnp: 'PCI\\VEN_1002', vendor: a.vendor }))
+    .sort((a, b) => amdAdapterRank(b.name) - amdAdapterRank(a.name));
+  info.adapters = amd;
+  info.hardware = amd.slice();
+  if (!dxgi.length) {
+    info.reason = '无法读取 D3D11 显卡列表（mpv 内核未能枚举到任何 DXGI 适配器）。请检查显卡驱动是否正常，或改用随包 64 位 mpv 内核';
+  } else if (!amd.length) {
+    const shown = Array.from(new Set(info.detected)).join('、');
+    info.reason = `当前 D3D11 未检测到 AMD 显卡驱动（mpv 可见的适配器：${shown}）。仅检测到非 AMD 适配器时通常是未安装完整 AMD 驱动（Radeon Software / Adrenalin），或系统正在使用 Microsoft 基本显示适配器`;
   }
   amdAdapterCache = info;
   return info;
@@ -1232,11 +1310,11 @@ async function syncAmdFrcNow(showToast) {
     amdFrcRuntime = { state: 'pending', error: '', filter: spec, upload: false };
     return;
   }
-  const effHwdec = s.video && s.video.hwdec === 'no' ? 'no' : 'd3d11va';
   const hw = String(hwcur || '').toLowerCase();
-  // hwdec-current 尚未返回时按配置推断；之后若硬件解码实际不可用（变为 no），
-  // 监听 hwdec-current 会再次触发同步，自动改用 format=d3d11 上传帧。
-  const upload = hw ? hw !== 'd3d11va' : (effHwdec === 'no');
+  // 只有确认当前确实在用 d3d11va 硬解直通时才不插入 format=d3d11；
+  // hwdec-current 尚未确定、软解或回退到其它解码方式时一律走 D3D11 上传帧，
+  // 之后若监听 hwdec-current 发现变成 d3d11va，会自动再切回直通路径。
+  const upload = hw !== 'd3d11va';
   try {
     await applyFiltersToMpv(ext, s.audio, s.video, { enabled: true, upload, spec });
     amdFrcRuntime = { state: 'active', error: '', filter: spec, upload };
@@ -1248,22 +1326,30 @@ async function syncAmdFrcNow(showToast) {
     }
     if (wasFailed || showToast) notifyUI('amd-frc-status', getRenderStatus().amdFrc);
   } catch (e) {
-    let raw = String((e && e.message) || e || '').replace(/^error:\s*/i, '').trim();
-    if (!raw || /^error running command:?$/i.test(raw)) {
-      raw = 'amf_frc 滤镜初始化失败（需要支持 AFMF 的 AMD 显卡/驱动，并使用 AMD 显卡进行 D3D11 渲染）';
+    await new Promise(res => setTimeout(res, 80));
+    let detail = readAmdFrcLogError();
+    // mpv 的日志写入是异步的，失败后短暂重试几次，避免偶发读不到最后一行错误。
+    for (let i = 0; i < 6 && !detail; i++) {
+      await new Promise(res => setTimeout(res, 80));
+      detail = readAmdFrcLogError();
     }
+    let raw = String((e && e.message) || e || '').replace(/^error:\s*/i, '').trim();
+    if (!raw || /^error running command:?$/i.test(raw)) raw = detail || 'amf_frc 滤镜初始化失败';
+    else if (detail && !raw.includes(detail)) raw = `${raw}（${detail}）`;
+    const errText = `${raw}。${describeAmdFrcFailure(detail || raw)}`;
     // 失败立刻退回只有外部滤镜的链路，绝不能留下 amf_frc 导致无画面。
     await applyFiltersToMpv(ext, s.audio, s.video, null).catch(() => {});
-    amdFrcRuntime = { state: 'failed', error: raw, filter: spec, upload };
+    amdFrcRuntime = { state: 'failed', error: errText, filter: spec, upload };
     const key = `${spec}|${upload}`;
     const shouldNotify = amdFrcPendingNotice || amdFrcLastFailureToast !== key;
     amdFrcPendingNotice = false;
     amdFrcLastFailureToast = key;
     if (shouldNotify) {
-      notifyUI('toast', { text: 'AMD 插帧初始化失败，已自动回退为普通播放。请确认已安装支持 AFMF 的 AMD 显卡驱动（Radeon Software / Adrenalin）', ms: 4800 });
+      const reasonShort = detail || describeAmdFrcFailure(detail || raw);
+      notifyUI('toast', { text: `AMD 插帧初始化失败，已自动回退为普通播放。原因：${reasonShort}`, ms: 6200 });
       notifyUI('amd-frc-status', getRenderStatus().amdFrc);
     }
-    if (isDev) console.warn('[mpv] AMD FRC failed:', raw);
+    if (isDev) console.warn('[mpv] AMD FRC failed:', errText);
   }
 }
 
@@ -1333,12 +1419,13 @@ function validateExternalSettings(candidate) {
     return '「视频滤镜链」中不能手动填写 amf_frc（会与 AMD 插帧开关冲突，且在未加载视频时挂载可能让播放无画面）。请清空它，改用「画面 → AMD 显卡插帧（AFMF）」开关';
   }
   if (amd.enabled) {
-    const info = getAmdSupportInfo(false);
+    const exeForAmf = corePath && fs.existsSync(corePath) ? corePath : platformMpv();
+    // 强制刷新：用户可能刚切换了 mpv 内核，不能用旧内核的缓存结果。
+    const info = getAmdSupportInfo(true, exeForAmf);
     if (!info.adapters.length) {
       return '无法启用 AMD 插帧（AFMF）：' + (info.reason || '未检测到可用的 AMD 显卡驱动') +
         '。请先安装支持 AFMF 的 AMD 显卡驱动（Radeon Software / Adrenalin）；当前不会保存一个不生效的开关';
     }
-    const exeForAmf = corePath && fs.existsSync(corePath) ? corePath : platformMpv();
     if (!mpvSupportsAmfFrc(exeForAmf)) {
       return '当前 mpv 内核不支持 AMD 插帧滤镜 amf_frc；请使用随包 64 位内核或更新外置 mpv.exe（需 mpv 0.42 及以上）';
     }

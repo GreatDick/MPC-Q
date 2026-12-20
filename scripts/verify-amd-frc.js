@@ -124,6 +124,10 @@ async function openMediaAndWait(ws) {
       check('未安装可用 AMD 驱动时给出明确原因（不再有静默无效的开关）',
         typeof a0.reason === 'string' && /AMD|驱动|未检测/.test(a0.reason),
         JSON.stringify({ reason: a0.reason, hw: a0.detectedDisplayAdapters, hardwareDetected: a0.hardwareDetected }));
+      check('通过 mpv DXGI 枚举拿到真实适配器列表（适配器名称与 --d3d11-adapter 一致）',
+        Array.isArray(a0.detectedDisplayAdapters) && a0.detectedDisplayAdapters.length > 0 &&
+        a0.detectedDisplayAdapters.every(x => typeof x === 'string' && x.length > 0),
+        JSON.stringify(a0.detectedDisplayAdapters));
     }
 
     let r = await apply1({ video: { amdFrc: { enabled: true } } });
@@ -208,6 +212,10 @@ async function openMediaAndWait(ws) {
       check('amf_frc 初始化失败时自动回退普通播放：视频仍在播放、窗口可见、不残留 amf_frc',
         !!loaded && p2['vo-configured'] === true && typeof p2['time-pos'] === 'number' && p2['time-pos'] > 0.5 && dbg.videoVisible === true && !vfHasAmf && !!a1.error,
         JSON.stringify({ loaded: !!loaded, p1, p2, dbg, state: a1.state, error: a1.error }));
+      check('amf_frc 失败原因包含 mpv 日志中的真实底层错误（非只有通用提示）',
+        /(?:amf_frc:|user_filter_wrapper:|autoconvert:|vf:|Failed to|Creating filter)/i.test(String(a1.error || '')) &&
+        /Failed to load AMF|AMF library|Creating filter|Failed to create|can't find video conversion|autoconvert/i.test(String(a1.error || '')),
+        JSON.stringify({ error: a1.error }));
     } else {
       check('真实 AMD 环境下 amf_frc 生效且视频正常输出',
         a1.state === 'active' && p2['vo-configured'] === true && dbg.videoVisible === true,

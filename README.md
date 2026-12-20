@@ -47,7 +47,7 @@
 - **界面语言可真实切换**：设置里的「界面语言」现在会即时切换主窗口与设置窗口的中英文文案，并写入配置；不再是只改配置的假选项。
 - **自动播放下一集（v1.12.0 修复）**：开启「自动播放下一项」后，播完当前文件会自动接下一项；**单文件打开时自动按同目录自然排序播放下一集**（例如 `剧集 1.mp4` → `剧集 2.mp4` → `剧集 3.mp4`），自动追加进播放列表并保留已播集数，直到同目录最后一集结束才停下，不回头循环。关闭该开关则播完停在当前文件；`keep-open=no`、循环模式与显式多文件列表均正确联动。
 - **外部滤镜 / 解码器 / 渲染器 / 外置内核（v1.12.0 / v1.14.0）**：设置新增「扩展」页。支持自定义 mpv 视频/音频滤镜链（`vf` / `af`，如 `lavfi=[hqdn3d=1.5:1.5:6:6]`，立即生效且与响度归一化自动组合、不覆盖 mpv.conf 原有滤镜）、解码器优先级（`--vd` / `--ad`，如 `h264,hevc,av1` / `aac,opus,flac`）、以及 mpv 渲染驱动与 GPU 后端（`--vo` / `--gpu-api` / `--gpu-context`）。无效滤镜、非法解码器或 GPU 接口/上下文不匹配会被拒绝保存并提示原因；渲染器设置保存后自动热重启 mpv 内核应用。**解码器和渲染器是 mpv 内核内置的名称，mpv 不能直接加载 madVR/LAV 等外部 DLL/EXE 路径**；v1.14.0 起可在「外部播放内核（可选）」通过「选择…」浏览选择外置 `mpv.exe` 路径（保存前用 `--version` 校验，热重启并保留进度，启动失败自动回退内置内核）。
-- **AMD 显卡插帧（AFMF，v1.15.0）**：设置 →「画面」→「AMD 显卡插帧（AFMF）」通过 mpv 0.42 内置 `amf_frc` 滤镜调用 AMD Fluid Motion Frames 生成中间帧，支持质量档位（auto/low/high/super）、运动搜索（native/performance）、低置信度帧混合与左上角 AFMF 指示器。启用后自动切到 `gpu-next + d3d11 + d3d11va` 并指定 AMD 适配器（软件解码则自动加 `format=d3d11`）。状态卡片会显示真实 AMD 驱动检测、mpv 滤镜支持、当前状态与滤镜后帧率（`estimated-vf-fps`）；没有可用 AMD 驱动（例如 Windows Server / 虚拟机只显示 Microsoft 基本显示适配器）时会拒绝保存并说明原因，不会出现“设置了没用”的假开关。要求支持 AFMF 的 AMD GPU（RDNA2 及以上的 RX 6000/7000/9000 系列等）和已安装的 Radeon Software / Adrenalin，不等同于旧版 DirectShow Bluesky 插帧；手动在「视频滤镜链」里填写 `amf_frc` 会被拒绝，避免加载文件时黑屏。初始化失败会自动回退普通播放并提示，不残留滤镜。
+- **AMD 显卡插帧（AFMF，v1.15.0 / v1.15.1 修复适配器选择与错误诊断）**：设置 →「画面」→「AMD 显卡插帧（AFMF）」通过 mpv 0.42 内置 `amf_frc` 滤镜调用 AMD Fluid Motion Frames 生成中间帧，支持质量档位（auto/low/high/super）、运动搜索（native/performance）、低置信度帧混合与左上角 AFMF 指示器。启用后自动切到 `gpu-next + d3d11 + d3d11va`，并通过 mpv 自己的 DXGI 枚举（`--d3d11-adapter=help`）取得与 `--d3d11-adapter` 完全一致的 AMD 适配器名称（多 AMD 显卡时优先 RX / PRO 独显）；软件解码则自动加 `format=d3d11`。状态卡片会显示真实 AMD 驱动检测、mpv 滤镜支持、当前状态与滤镜后帧率（`estimated-vf-fps`）；没有可用 AMD 驱动（例如 Windows Server / 虚拟机只显示 Microsoft 基本显示适配器）时会拒绝保存并说明原因，不会出现“设置了没用”的假开关。初始化失败会自动回退普通播放并提示，状态卡片会读取 mpv 日志显示真实底层错误（如缺少 AMF 运行时 `amfrt64.dll`、显卡/驱动不支持或 D3D11 初始化失败）。要求支持 AFMF 的 AMD GPU（RDNA2 及以上的 RX 6000/7000/9000 系列等）和已安装的 Radeon Software / Adrenalin，不等同于旧版 DirectShow Bluesky 插帧；手动在「视频滤镜链」里填写 `amf_frc` 会被拒绝，避免加载文件时黑屏。
 - **右键「硬件解码」菜单与配置一致（v1.14.1）**：右键「画面 → 硬件解码」的勾选现在来自已保存的设置，不再被实时属性 `hwdec-current` 误导；菜单顶部会单独显示「当前实际」解码器（本机无可用硬件时明确标注「软件解码」）。在菜单中切换会持久化写入配置并真正应用到 mpv，重启后保持，同时补齐与设置页一致的 10 个选项。
 - **渲染器容错与恢复（v1.13.0）**：如果所选 GPU 渲染后端在当前显卡/驱动不可用（如无 Vulkan 环境），不再黑屏无画面：启动阶段自动按 `gpu-next + 自动 → direct3d` 顺序回退到可用模式并提示；播放中 mpv 内核意外退出会自动重启并恢复当前文件、进度与暂停状态（有限重试），用户停止或切换文件后不会恢复旧文件。设置 → 扩展新增「当前渲染状态」卡片，显示内核状态、实际渲染模式/驱动与硬件解码实际值，并提供「重新应用渲染器」按钮。
 - **关于面板与播放体验修复（v1.13.0）**：右键「关于 MPC-Q」面板改为真正显示在右侧且内容完整（此前只把播放画面左移）；播放结束后保持画面，按空格可从头重播；设置保存只提交改动字段，不再用旧快照覆盖最近播放、窗口布局等运行时数据；同时拖入视频与字幕时自动挂载字幕；关闭窗口前先保存续播点，修复退出重开后丢失上次播放位置的问题；旧版 `save-position-on-quit=yes`、`q`/`f` 冲突键位与遗留脚本会在启动时自动迁移。
@@ -260,7 +260,7 @@ node scripts/verify-recovery.js      # v1.13.0 渲染器回退/热重启/崩溃�
 node scripts/verify-regressions.js   # v1.13.0 关于面板/播完保持画面/设置局部保存/拖入字幕等回归（19 项，隔离 APPDATA）
 node scripts/verify-core-path.js     # v1.14.0 外置 mpv.exe 路径选择/校验/热切换/失败自动回退回归（7 项，隔离 APPDATA）
 node scripts/verify-hwdec.js         # v1.14.1 右键硬件解码菜单勾选/实际状态/持久化/画面保持回归（6 项，隔离 APPDATA）
-node scripts/verify-amd-frc.js       # v1.15.0 AMD 显卡插帧（AFMF / amf_frc）检测、D3D11 管线、失败回退与持久化回归（12 项，隔离 APPDATA）
+node scripts/verify-amd-frc.js       # v1.15.1 AMD 显卡插帧（AFMF / amf_frc）DXGI 适配器检测、D3D11 管线、真实错误诊断、失败回退与持久化回归（14 项，隔离 APPDATA）
 ```
 
 这些脚本会实际启动应用或 mpv 并读取真实状态。`verify-all.js` / `diag-real.js` / `diag-drop-html.js` 使用真实 OS 鼠标事件与 Chromium 原生拖放事件，**不调用任何模拟业务回调**——早期版本的 `e2e-fixes.js` 用直接调用 JS 回调的方式自证通过，无法反映真实用户操作路径，已不再作为验收依据。

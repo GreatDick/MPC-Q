@@ -3,6 +3,22 @@
 本文件记录 MPC-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.15.1 — 修复 AMD AFMF 在混合显卡机器上选错适配器 / 错误被吞的问题
+
+### 修复
+
+- **改用 mpv 自己的 DXGI 枚举选择 AMD 适配器**：此前通过 PowerShell/WMI 读取 `Win32_VideoController.Name` 再拼 `--d3d11-adapter=<名称>`；WMI 名称常与 DXGI description 不完全一致（如 `AMD Radeon(TM) RX ...` 的显示名差异），或 PowerShell 受编码/策略影响时，混合显卡机器（AMD 核显 + 其他独显）会选错适配器、启动参数无效或被误判为没有 AMD 驱动。现在直接调用 `mpv --d3d11-adapter=help` 读取 mpv 实际能用的 DXGI 适配器（按 vendor `0x1002` 识别 AMD），用与 `--d3d11-adapter` 完全一致的 description；多块 AMD 显卡时优先选 RX / Radeon PRO 独显。
+- **展示 amf_frc 初始化失败的真实原因**：启用 AFMF 时让 mpv 把警告/错误写入 `%APPDATA%\MPC-Q\mpv-amdfrc.log`，失败回退时读取日志中的真实错误（例如 `amf_frc: Failed to load AMF library`、`Creating filter 'amf_frc' failed`），状态卡片和 toast 不再只有通用提示，并给出对应处理建议：缺少 `amfrt64.dll` 需安装完整 Radeon Software / Adrenalin；驱动/显卡不支持或 D3D11 初始化失败需检查显卡型号与驱动。
+- **状态卡片展示 mpv 实际可见的适配器列表**：未检测到 AMD 驱动时直接列出 mpv D3D11 能看到的适配器（如 `Microsoft Basic Render Driver`），并说明 AFMF 需要 Windows 10/11、支持 AFMF 的较新 AMD 显卡（RX 6000/7000/9000 等）与完整 AMD 驱动；检测到 RX 400/500/5000、Vega 等老型号时给出非阻塞提示。
+- **修复首次添加 amf_frc 时误判帧格式的竞态**：此前在 `hwdec-current` 尚未确定时默认按硬件直通处理，若实际仍是软件帧会因缺少 `format=d3d11` 而报 `autoconvert: Failed to create HW uploader`。现在只有确认 `hwdec-current=d3d11va` 才走直通，其余情况一律先用 `format=d3d11` 上传；`hwdec-current` 之后变为 `d3d11va` 时会自动重同步切回直通。
+- **切换外部 mpv 内核后强制重新检测显卡**：保存设置校验 AMD 插帧时按候选内核路径重新枚举 DXGI，避免沿用旧内核缓存结果。
+
+### 验证
+
+- `scripts/verify-amd-frc.js` 更新为 14 项并全部通过：新增「mpv DXGI 枚举拿到真实适配器列表」「失败原因包含 mpv 日志中的真实底层错误」断言；模拟 AMD 环境仍验证 D3D11 启动参数、失败自动回退有画面且不残留 `amf_frc`、配置持久化。
+- 回归：`verify-external` 39/39、`verify-settings` 22/22、`verify-hwdec` 6/6、`verify-regressions` 19/19、`verify-ui-polish` 15/15。
+- 说明：本机仍只有 Microsoft 基本显示适配器（无真实 AMD 驱动），真实 AMD 显卡上的 AFMF 成功路径需要用户在 AMD 机器上实测确认；如仍失败，状态卡片现在会直接显示 mpv 报出的底层原因。
+
 ## v1.15.0 — 新增 AMD 显卡插帧（AFMF / amf_frc），拒绝“设置了没用”的假开关
 
 ### 新增功能

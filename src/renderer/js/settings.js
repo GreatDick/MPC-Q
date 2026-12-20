@@ -384,13 +384,15 @@ class SettingsPanel {
       let warn = '';
       if (a.supported) {
         driverText = `已就绪：${a.adapter || adapted.join('、') || 'AMD 显卡'}`;
-      } else if (a.hardwareDetected) {
-        const shown = (a.detectedDisplayAdapters && a.detectedDisplayAdapters.length)
-          ? a.detectedDisplayAdapters.join('、') : '未知显示适配器';
-        driverText = `不可用：${shown}（未安装可用的 AMD 显卡驱动）`;
-        warn = '<div class="renderer-warning">检测到 AMD 显卡硬件，但当前系统使用的是 Microsoft 基本显示适配器（没有安装 AMD 显卡驱动），因此 AMD 驱动接口（AMF FRC / AFMF）不存在，插帧无法工作。请在支持的系统上安装 AMD Radeon Software / Adrenalin 后再启用；Windows Server、虚拟机或远程桌面环境通常无法使用该功能。</div>';
+        const nm = String(a.adapter || adapted.join(' '));
+        if (/\bRX\s*(?:4\d\d|5\d{2,3})\b/i.test(nm) || /\b(?:Radeon\s+R[579]|Radeon\s+VII|Vega|HD\s+\d{3,4})\b/i.test(nm) && !/\bRX\s*(?:6|7|8|9)\d{3}\b/i.test(nm)) {
+          warn = `<div class="renderer-warning">检测到较老的 AMD 显卡「${escHtml(nm)}」：AMD AFMF 通常要求 Radeon RX 6000（RDNA2）及以上或较新的 Radeon 核显。此类显卡可能无法初始化 amf_frc，若失败请查看「当前状态」里的真实错误。</div>`;
+        }
       } else {
-        driverText = `不可用：${a.reason || '未检测到 AMD 显卡'}`;
+        const shown = (a.detectedDisplayAdapters && a.detectedDisplayAdapters.length)
+          ? Array.from(new Set(a.detectedDisplayAdapters)).join('、') : '未知显示适配器';
+        driverText = `不可用：${a.reason || '未检测到 AMD 显卡驱动'}`;
+        warn = `<div class="renderer-warning">未检测到可用的 AMD 显卡：mpv 的 D3D11 当前只能看到「${escHtml(shown)}」。AMD 插帧（AFMF）需要 Windows 10/11、支持 AFMF 的较新 AMD 显卡（如 Radeon RX 6000/7000/9000 系列）以及完整安装的 AMD 驱动（Radeon Software / Adrenalin）。Windows Server、虚拟机、远程桌面或只有 Microsoft Basic Render Driver 时无法使用；GCN 等老 AMD 显卡也不支持 AFMF。</div>`;
       }
       let stateText = '未启用';
       if (a.enabled) {
@@ -415,7 +417,7 @@ class SettingsPanel {
         <div class="renderer-status-row"><span class="renderer-status-label">插帧滤镜</span><span class="renderer-status-value">${escHtml(filterText)}</span></div>
         <div class="renderer-status-row"><span class="renderer-status-label">当前状态</span><span class="renderer-status-value">${escHtml(stateText)}</span></div>
         ${fpsText}${warn}
-        <div class="renderer-warning">生效方式：确认「AMD 显卡 / 驱动」为已就绪 → 开启「启用 AMD 插帧（AFMF）」并保存（会自动重启播放内核）→ 打开视频。生效后「滤镜后帧率」会明显高于源帧率，也可开启「显示 AFMF 指示器」看左上角闪烁方块。此功能通过 mpv 的 amf_frc 滤镜调用 AMD AFMF，不是旧版 DirectShow Bluesky 插帧，也不需要在 AMD 驱动里开启游戏的 AFMF 开关。</div>`;
+        <div class="renderer-warning">生效方式：确认「AMD 显卡 / 驱动」为已就绪 → 开启「启用 AMD 插帧（AFMF）」并保存（会自动重启播放内核）→ 打开视频。生效后「滤镜后帧率」会明显高于源帧率，也可开启「显示 AFMF 指示器」看左上角闪烁方块。此功能通过 mpv 的 amf_frc 滤镜调用 AMD AFMF，不是旧版 DirectShow Bluesky 插帧；如果初始化失败，「当前状态」会显示 mpv 返回的真实错误（例如缺少 AMF 运行时、显卡/驱动不支持或 D3D11 初始化失败）。</div>`;
     } catch (e) {
       host.textContent = '无法读取 AMD 插帧状态';
     }
