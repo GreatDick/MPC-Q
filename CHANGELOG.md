@@ -3,6 +3,26 @@
 本文件记录 MPC-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.15.0 — 新增 AMD 显卡插帧（AFMF / amf_frc），拒绝“设置了没用”的假开关
+
+### 新增功能
+
+- **设置 → 画面 → AMD 显卡插帧（AFMF）**：接入 mpv 0.42 内置的 `amf_frc` 滤镜调用 AMD Fluid Motion Frames 生成中间帧。提供启用开关、质量档位（`auto` / `low` / `high` / `super`）、运动搜索模式（`native` / `performance`）、低置信度帧混合（`fallback`）与左上角 AFMF 指示器（`indicator`），配置持久化到 `settings.json` 并在启动时生成 `mpv.conf` 对应项。
+- **自动搭建 AFMF 所需的 D3D11 管线**：启用后自动切到 `vo=gpu-next` + `gpu-api=d3d11` + `gpu-context=d3d11` + `gpu-hwdec-interop=d3d11va`，驱动硬解使用 `hwdec=d3d11va`；如果用户把「硬件解码」设为「关闭」，则自动改走 `format=d3d11, amf_frc` 的软件帧上传路径。混合显卡机器会通过 `--d3d11-adapter` 指定检测到的 AMD 显卡。保存后自动热重启 mpv，保留当前文件与播放进度。
+- **“画面”页新增 AMD 插帧状态卡片**：分别显示「AMD 显卡 / 驱动」「插帧滤镜」「当前状态」「滤镜后帧率」。可直接看到是否检测到真实 AMD 驱动、mpv 是否带 `amf_frc`、插帧是否已生效或失败原因；过滤后的 `estimated-vf-fps` 高于源帧率即说明补帧生效，也可开启指示器观察左上角闪烁方块。
+
+### 修复与稳健性
+
+- **不再出现“改了没用”的假开关**：启用前检测真实 AMD 显卡驱动与内核 `amf_frc` 支持。若当前系统只有 Microsoft 基本显示适配器（如 Windows Server / 虚拟机 / 远程桌面，或未安装 Radeon Software / Adrenalin），保存会被拒绝并明确说明原因，不会写入一个不生效的 `enabled=true`。注意：AMD AFMF 还需要支持的 AMD GPU（如 RDNA2 及以上的 RX 6000/7000/9000 系列等），老 GCN 显卡或 Windows Server 环境无法使用；它不同于旧版 DirectShow 的 Bluesky 插帧。
+- **修复手写 `amf_frc` 导致播放无画面的隐患**：空闲时把 `amf_frc` 挂在滤镜链上，初始化要推迟到首帧；若本机无 AMF 驱动接口，mpv 会直接丢弃视频轨（表现为有进度但无画面）。现在会拒绝在外部「视频滤镜链」里手动填写 `amf_frc`，并引导使用专用开关。
+- **运行时安全回退**：`amf_frc` 只在视频文件加载完成、视频轨和硬解状态确定后再动态追加；初始化失败会立即回滚到只有外部滤镜的正常链路并提示，不会黑屏。重建包含 `amf_frc` 的滤镜链时先移除旧的 `amf_frc` / `format=d3d11` 再追加，避免瞬时双实例导致帧率叠倍或初始化失败；硬解状态变化（例如回退软解）会自动重建为正确的帧格式路径。
+- **外部滤镜校验不再打扰当前播放链**：保存前校验改为临时挂载并移除测试标签，校验失败不会影响正在运行的滤镜链；顺带保留用户 `mpv.conf` 中的基础滤镜。
+
+### 验证
+
+- 新增 `scripts/verify-amd-frc.js`（12 项全部通过，隔离 APPDATA，真实启动 Electron + mpv，同时覆盖普通环境与 `MPCQ_TEST_FAKE_AMD` 模拟 AMD 环境）：渲染状态字段与随包 mpv 的 `amf_frc` 检测；无 AMD 驱动时拒绝启用并说明原因；拒绝手写 `amf_frc`；设置页开关/档位/状态卡片；模拟环境保存完整设置；启动参数强制 `gpu-next + d3d11 + d3d11va`；`amf_frc` 初始化失败自动回退后视频有画面、不残留滤镜；滤镜参数正确拼接；关闭后恢复默认渲染配置；重启后配置持久化。
+- 回归：`verify-external` 39/39、`verify-settings` 22/22、`verify-regressions` 19/19、`verify-hwdec` 6/6。
+
 ## v1.14.1 — 修复右键「硬件解码」菜单显示与实际设置不一致
 
 ### 修复的 Bug

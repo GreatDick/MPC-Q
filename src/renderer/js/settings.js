@@ -47,7 +47,7 @@ const SECTIONS = {
       {
         title: '解码',
         rows: [
-          { key: 'video.hwdec', label: '硬件解码', type: 'select', desc: '此处为设置值；实际生效值见「扩展」页的当前渲染状态。无可用硬件解码器时即使选自动，实际也会是 no（软件解码）', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['auto-copy', '自动（拷贝回内存）'], ['d3d11va', 'D3D11VA'], ['d3d11va-copy', 'D3D11VA（拷贝）'], ['dxva2', 'DXVA2'], ['nvdec', 'NVDEC'], ['nvdec-copy', 'NVDEC（拷贝）'], ['cuda', 'CUDA']] },
+          { key: 'video.hwdec', label: '硬件解码', type: 'select', desc: '此处为设置值；实际生效值见「扩展」页的当前渲染状态。无可用硬件解码器时即使选自动，实际也会是 no（软件解码）。启用 AMD 插帧时若不是「关闭」，会自动使用 D3D11VA 硬解', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['auto-copy', '自动（拷贝回内存）'], ['d3d11va', 'D3D11VA'], ['d3d11va-copy', 'D3D11VA（拷贝）'], ['dxva2', 'DXVA2'], ['nvdec', 'NVDEC'], ['nvdec-copy', 'NVDEC（拷贝）'], ['cuda', 'CUDA']] },
           { key: 'video.vo', label: '视频输出', type: 'select', options: [['gpu-next', 'gpu-next（推荐）'], ['gpu', 'gpu'], ['direct3d', 'direct3d']], desc: '修改后保存即自动重启播放内核生效；更多后端与 GPU 选项见「扩展」页' },
           { key: 'video.keepaspect', label: '保持宽高比', type: 'toggle' }
         ]
@@ -57,6 +57,16 @@ const SECTIONS = {
         rows: [
           { key: 'video.deinterlace', label: '开启反交错', type: 'toggle' },
           { key: 'video.screenshotFormat', label: '截图格式', type: 'select', options: [['png', 'PNG'], ['jpg', 'JPEG'], ['webp', 'WebP']] }
+        ]
+      },
+      {
+        title: 'AMD 显卡插帧（AFMF）',
+        rows: [
+          { key: 'video.amdFrc.enabled', label: '启用 AMD 插帧（AFMF）', type: 'toggle', desc: '通过 mpv 内置 amf_frc 滤镜调用 AMD Fluid Motion Frames 生成中间帧（需要 x64 Windows、支持 AFMF 的 AMD 显卡与已安装的 AMD 驱动/Radeon Software）。启用后会自动使用 D3D11 渲染和 D3D11VA 硬解（若「硬件解码」选「关闭」则用 format=d3d11 上传帧），并在混合显卡机器上指定 AMD 适配器。它不等同于旧版 DirectShow 的 Bluesky 插帧；初始化失败会自动回退为普通播放并提示，不会黑屏。保存后会自动重启播放内核生效，状态见页面底部' },
+          { key: 'video.amdFrc.profile', label: '插帧质量档位', type: 'select', desc: 'auto 由驱动按分辨率自动选择；low 适合极低分辨率或性能较弱的核显，high 适合 1440p 及以下，super 适合 1440p 以上（更吃 GPU）', options: [['auto', '自动'], ['low', '低（省性能）'], ['high', '高（≤1440p）'], ['super', '超高（≥1440p）']] },
+          { key: 'video.amdFrc.mvSearch', label: '运动搜索模式', type: 'select', desc: 'native 使用驱动默认精度；performance 降低运动搜索精度以减轻 GPU 负担（核显或高分辨率卡顿时选）', options: [['native', '原生（质量优先）'], ['performance', '性能优先']] },
+          { key: 'video.amdFrc.fallback', label: '低置信度时帧混合', type: 'toggle', desc: '运动估计置信度不足时，用相邻帧混合代替重复上一帧，减轻快速运动场景的卡顿感' },
+          { key: 'video.amdFrc.indicator', label: '显示 AFMF 指示器', type: 'toggle', desc: '在视频左上角显示闪烁方块，用于直观确认 amf_frc 真的在插帧；确认生效后可关闭' }
         ]
       }
     ]
@@ -110,7 +120,7 @@ const SECTIONS = {
       {
         title: '外部滤镜',
         rows: [
-          { key: 'external.videoFilters', label: '视频滤镜链', type: 'textarea', placeholder: '例如 lavfi=[hqdn3d=1.5:1.5:6:6] 或 @deband:lavfi=[gradfun=1.2]', desc: 'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜' },
+          { key: 'external.videoFilters', label: '视频滤镜链', type: 'textarea', placeholder: '例如 lavfi=[hqdn3d=1.5:1.5:6:6] 或 @deband:lavfi=[gradfun=1.2]', desc: 'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜。不要在这里手写 amf_frc（请用「画面 → AMD 显卡插帧」开关，播放器会自动处理 D3D11 帧与失败回退）' },
           { key: 'external.audioFilters', label: '音频滤镜链', type: 'textarea', placeholder: '例如 lavfi=[equalizer=f=100:t=h:width=200:g=-6]', desc: 'mpv af 语法；与「响度归一化」自动组合，保存后立即生效' }
         ]
       },
@@ -278,8 +288,20 @@ class SettingsPanel {
       }
       html += '</div>';
     }
+    if (name === 'video') {
+      html += `<div class="setting-group" id="amd-frc-status-group">
+        <div class="group-title">AMD 插帧（AFMF）状态</div>
+        <div id="amd-frc-status" class="renderer-status">正在读取…</div>
+        <div class="renderer-status-actions"><button type="button" class="mini-btn" id="btn-refresh-amd-frc">刷新 AMD 插帧状态</button></div>
+      </div>`;
+    }
     this.body.innerHTML = html;
     this.bindRows(sec.groups);
+    if (name === 'video') {
+      this.renderAmdFrcStatus();
+      const amdBtn = this.body.querySelector('#btn-refresh-amd-frc');
+      if (amdBtn) amdBtn.addEventListener('click', () => this.renderAmdFrcStatus());
+    }
     if (name === 'external') {
       this.renderRendererStatus();
       const btn = this.body.querySelector('#btn-reapply-renderer');
@@ -335,9 +357,67 @@ class SettingsPanel {
         <div class="renderer-status-row"><span class="renderer-status-label">播放内核</span><span class="renderer-status-value">${escHtml(coreText)}</span></div>
         <div class="renderer-status-row"><span class="renderer-status-label">渲染模式</span><span class="renderer-status-value">${escHtml(modeText)}</span></div>
         <div class="renderer-status-row"><span class="renderer-status-label">硬件解码</span><span class="renderer-status-value">${escHtml(hwText)}</span></div>
+        ${(() => {
+          const a = (st && st.amdFrc) || {};
+          const t = !a.enabled ? '未启用'
+            : (a.state === 'active' ? `已生效（${a.filter || 'amf_frc'}${a.upload ? '，format=d3d11 上传' : '，D3D11VA 直通'}）`
+              : (a.state === 'failed' ? `初始化失败，已回退普通播放：${a.error || '未知错误'}`
+                : (a.state === 'pending' ? '已启用，等待视频加载' : '启用中…')));
+          const r = !a.driverReady && a.enabled ? `（${a.reason || '未检测到可用的 AMD 显卡驱动'}）` : '';
+          return `<div class="renderer-status-row"><span class="renderer-status-label">AMD 插帧</span><span class="renderer-status-value">${escHtml(t + r)}</span></div>`;
+        })()}
         ${warn}`;
     } catch (e) {
       host.textContent = '无法读取当前渲染状态';
+    }
+  }
+
+  /** 读取 AMD AFMF（amf_frc）硬件/驱动/运行状态，把“设置了没用”的原因直接展示出来。 */
+  async renderAmdFrcStatus() {
+    const host = this.body.querySelector('#amd-frc-status');
+    if (!host) return;
+    try {
+      const st = await this.api.renderStatus();
+      const a = (st && st.amdFrc) || {};
+      const adapted = Array.isArray(a.adapters) ? a.adapters : [];
+      let driverText;
+      let warn = '';
+      if (a.supported) {
+        driverText = `已就绪：${a.adapter || adapted.join('、') || 'AMD 显卡'}`;
+      } else if (a.hardwareDetected) {
+        const shown = (a.detectedDisplayAdapters && a.detectedDisplayAdapters.length)
+          ? a.detectedDisplayAdapters.join('、') : '未知显示适配器';
+        driverText = `不可用：${shown}（未安装可用的 AMD 显卡驱动）`;
+        warn = '<div class="renderer-warning">检测到 AMD 显卡硬件，但当前系统使用的是 Microsoft 基本显示适配器（没有安装 AMD 显卡驱动），因此 AMD 驱动接口（AMF FRC / AFMF）不存在，插帧无法工作。请在支持的系统上安装 AMD Radeon Software / Adrenalin 后再启用；Windows Server、虚拟机或远程桌面环境通常无法使用该功能。</div>';
+      } else {
+        driverText = `不可用：${a.reason || '未检测到 AMD 显卡'}`;
+      }
+      let stateText = '未启用';
+      if (a.enabled) {
+        if (a.state === 'active') {
+          stateText = `已生效：${a.filter || 'amf_frc'}${a.upload ? '（format=d3d11 上传帧）' : '（D3D11VA 直通）'}`;
+        } else if (a.state === 'pending') {
+          stateText = '已启用，等待视频加载…（打开视频后会自动追加 amf_frc 滤镜）';
+        } else if (a.state === 'failed') {
+          stateText = `初始化失败，已自动回退为普通播放：${a.error || '未知错误'}`;
+        } else {
+          stateText = '启用中…';
+        }
+      }
+      const filterText = a.filterAvailable
+        ? '当前 mpv 内核包含 amf_frc 滤镜'
+        : '当前 mpv 内核不含 amf_frc（需要随包 x64 内核或 mpv 0.42+）';
+      const fpsText = a.state === 'active'
+        ? `<div class="renderer-status-row"><span class="renderer-status-label">滤镜后帧率</span><span class="renderer-status-value">${a.vfFps != null ? `${Number(a.vfFps).toFixed(1)} fps（高于源帧率即插帧生效）` : '等待视频帧率数据…'}</span></div>`
+        : '';
+      host.innerHTML = `
+        <div class="renderer-status-row"><span class="renderer-status-label">AMD 显卡 / 驱动</span><span class="renderer-status-value">${escHtml(driverText)}</span></div>
+        <div class="renderer-status-row"><span class="renderer-status-label">插帧滤镜</span><span class="renderer-status-value">${escHtml(filterText)}</span></div>
+        <div class="renderer-status-row"><span class="renderer-status-label">当前状态</span><span class="renderer-status-value">${escHtml(stateText)}</span></div>
+        ${fpsText}${warn}
+        <div class="renderer-warning">生效方式：确认「AMD 显卡 / 驱动」为已就绪 → 开启「启用 AMD 插帧（AFMF）」并保存（会自动重启播放内核）→ 打开视频。生效后「滤镜后帧率」会明显高于源帧率，也可开启「显示 AFMF 指示器」看左上角闪烁方块。此功能通过 mpv 的 amf_frc 滤镜调用 AMD AFMF，不是旧版 DirectShow Bluesky 插帧，也不需要在 AMD 驱动里开启游戏的 AFMF 开关。</div>`;
+    } catch (e) {
+      host.textContent = '无法读取 AMD 插帧状态';
     }
   }
 

@@ -45,7 +45,16 @@ const DEFAULT_SETTINGS = {
     vo: 'gpu-next',
     keepaspect: true,
     deinterlace: false,
-    screenshotFormat: 'png'
+    screenshotFormat: 'png',
+    // AMD Fluid Motion Frames（AFMF）：通过 mpv 内置 amf_frc 滤镜在 AMD 显卡上补帧。
+    // 仅在支持 AFMF 的 AMD 显卡 + 驱动环境生效；应用时自动切到 D3D11 渲染并使用 D3D11 帧。
+    amdFrc: {
+      enabled: false,
+      profile: 'auto',       // auto | low | high | super
+      mvSearch: 'native',    // native | performance
+      fallback: false,       // 低置信度时改用相邻帧混合
+      indicator: false       // 左上角显示 AFMF 工作指示方块
+    }
   },
   audio: {
     audioDevice: 'auto',

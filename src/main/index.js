@@ -1,7 +1,7 @@
 'use strict';
 /** MPC-Q 主进程。 */
 const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu, clipboard, nativeImage } = require('electron');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFileSync, spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { MpvController, SUPPORTED_MEDIA, URL_RE, normalizeMediaSource } = require('./mpv-controller');
@@ -58,8 +58,15 @@ let autoNextToken = 0; // 每次载入新文件递增，延迟检查时用于判
 let pendingAttach = null; // 随媒体一起拖入的字幕/弹幕：等首个文件加载完成后挂载，避免丢弃或抢跑
 // 外部滤镜以带标签的独立滤镜追加到 mpv（而不是整体覆盖 vf/af 属性），
 // 这样用户在 mpv.conf 里自定义的滤镜会保留；每次变更用新标签替换掉旧标签。
-let managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfKey: '', afKey: '' };
+let managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfItems: [], vfKey: '', afKey: '' };
 let filterApplyQueue = Promise.resolve(); // 串行化滤镜链同步，避免快速连续保存时标签交错
+// AMD 插帧（AFMF / amf_frc）运行状态：不能只改配置就认为生效，必须区分等待视频/已生效/失败回退。
+let amdFrcRuntime = { state: 'off', error: '', filter: '', upload: false };
+let amdFrcSyncTimer = null;
+let amdFrcLastFailureToast = '';
+let amdFrcPendingNotice = false;
+let lastVfFps = null; // mpv estimated-vf-fps：滤镜后的实际输出帧率（插帧生效时会明显高于源帧率）
+let amdAdapterCache = null; // { at, hardware, adapters, reason }
 
 // 字幕 / 弹幕文件的扩展名（拖入窗口或通过专用对话框加载）。
 const SUBTITLE_EXT_RE = /\.(srt|ass|ssa|vtt|sub|idx|sup|smi)$/i;
@@ -524,6 +531,7 @@ function buildStartupOptions(mode) {
   // 兼容旧配置里的 vo=d3d11（当前 mpv 的实际驱动名是 direct3d）；
   // 配置文件被手动改坏时也退回默认值，避免用非法 --vo/--gpu-* 启动导致没有画面。
   const normalizeVo = v => (String(v || '') === 'd3d11' ? 'direct3d' : String(v || ''));
+  const amdOn = amdFrcConfig(settingsNow.video).enabled;
   let vo, gpuApi = 'auto', gpuContext = 'auto', extraArgs = [];
   if (mode === 'safe') {
     // 回退方案一：gpu-next 自动选后端（Windows 上即 D3D11，兼容 Microsoft Basic Render Driver）。
@@ -538,11 +546,24 @@ function buildStartupOptions(mode) {
     gpuContext = EXTERNAL_GPU_CONTEXT_VALUES.includes(ext.gpuContext) ? ext.gpuContext : 'auto';
     if (!EXTERNAL_GPU_PAIRS.has(`${gpuApi}|${gpuContext}`)) { gpuApi = 'auto'; gpuContext = 'auto'; }
     extraArgs = parseExtraArgs(settingsNow.advanced && settingsNow.advanced.extraArgs);
+    if (amdOn) {
+      // amf_frc 只接受 D3D11 帧，必须让渲染管线走 D3D11 + D3D11VA 互操作；
+      // 在 AMD 独显/核显混合的机器上显式指定 AMD 适配器，避免 mpv 默认选到另一块显卡。
+      vo = 'gpu-next';
+      gpuApi = 'd3d11';
+      gpuContext = 'd3d11';
+    }
   }
   const args = [`--vo=${vo}`];
   if (gpuApi !== 'auto') args.push(`--gpu-api=${gpuApi}`);
   if (gpuContext !== 'auto') args.push(`--gpu-context=${gpuContext}`);
   args.push(...extraArgs);
+  if (mode === 'configured' && amdOn) {
+    // 追加在 extraArgs 之后，保证 AFMF 必需的 D3D11 参数不会被用户额外参数覆盖。
+    args.push(`--vo=${vo}`, `--gpu-api=${gpuApi}`, `--gpu-context=${gpuContext}`, '--gpu-hwdec-interop=d3d11va');
+    const amdInfo = getAmdSupportInfo();
+    if (amdInfo.adapters.length) args.push(`--d3d11-adapter=${amdInfo.adapters[0].name}`);
+  }
   return { mode, vo, gpuApi, gpuContext, args };
 }
 
@@ -560,9 +581,13 @@ function startMpvInstance() {
   autoNextTriggered = false;
   autoNextPending = false;
   autoNextToken++;
-  managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfKey: '', afKey: '' };
+  managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfItems: [], vfKey: '', afKey: '' };
   filterApplyQueue = Promise.resolve();
   appliedSnapshot = null;
+  if (amdFrcSyncTimer) { clearTimeout(amdFrcSyncTimer); amdFrcSyncTimer = null; }
+  amdFrcRuntime = { state: 'off', error: '', filter: '', upload: false };
+  amdFrcLastFailureToast = '';
+  lastVfFps = null;
   bindMpvEvents(controller);
   controller.start({
     mpvExe: exe,
@@ -581,6 +606,9 @@ function getRenderStatus() {
   const bundled = bundledMpv();
   const activeCore = platformMpv();
   const customCore = configuredCorePath();
+  const settingsNow = config.get();
+  const amdCfg = amdFrcConfig(settingsNow.video);
+  const amdInfo = getAmdSupportInfo();
   return {
     ready: !!(mpv && mpv.ready),
     pid: mpv && mpv.proc ? mpv.proc.pid : null,
@@ -597,7 +625,27 @@ function getRenderStatus() {
     active: mpvActiveStartup
       ? { vo: mpvActiveStartup.vo, gpuApi: mpvActiveStartup.gpuApi, gpuContext: mpvActiveStartup.gpuContext }
       : null,
-    retries: mpvRetryCount
+    retries: mpvRetryCount,
+    amdFrc: {
+      enabled: amdCfg.enabled,
+      profile: amdCfg.profile,
+      mvSearch: amdCfg.mvSearch,
+      fallback: amdCfg.fallback,
+      indicator: amdCfg.indicator,
+      state: amdCfg.enabled ? amdFrcRuntime.state : 'off',
+      error: amdFrcRuntime.error || '',
+      filter: amdFrcRuntime.filter || '',
+      upload: !!amdFrcRuntime.upload,
+      vfFps: typeof lastVfFps === 'number' && Number.isFinite(lastVfFps) ? lastVfFps : null,
+      hardwareDetected: amdInfo.hardware.length > 0,
+      supported: amdInfo.adapters.length > 0,
+      driverReady: amdInfo.adapters.length > 0,
+      adapters: amdInfo.adapters.map(a => a.name),
+      adapter: amdInfo.adapters.length ? amdInfo.adapters[0].name : '',
+      detectedDisplayAdapters: amdInfo.hardware.map(a => a.name),
+      filterAvailable: amdInfo.filterAvailable,
+      reason: amdInfo.reason || ''
+    }
   };
 }
 
@@ -739,7 +787,9 @@ function bindMpvEvents(controller) {
     'video-aspect-override', 'video-rotate', 'hwdec', 'audio-delay', 'sub-delay',
     'secondary-sid',
     // 章节、A-B 循环、缓冲进度与帧率：供右键菜单、进度条与状态栏展示。
-    'chapters', 'chapter', 'ab-loop-a', 'ab-loop-b', 'demuxer-cache-time', 'container-fps'
+    'chapters', 'chapter', 'ab-loop-a', 'ab-loop-b', 'demuxer-cache-time', 'container-fps',
+    // AMD 插帧（amf_frc）实时状态：estimated-vf-fps 在插帧成功时会明显高于源帧率。
+    'estimated-vf-fps'
   ];
   controller.on('ready', () => {
     if (controller !== mpv) return;
@@ -752,6 +802,12 @@ function bindMpvEvents(controller) {
         notifyUI('property', { name: prop, value });
         if (prop === 'time-pos' && typeof value === 'number' && Number.isFinite(value)) lastPlaybackPos = value;
         else if (prop === 'pause') lastPlaybackPaused = !!value;
+        else if (prop === 'estimated-vf-fps') lastVfFps = (typeof value === 'number' && Number.isFinite(value)) ? value : null;
+        else if (prop === 'hwdec-current') {
+          // 同一文件在不同解码路径间切换（硬解→软件回退）时，amf_frc 的输入帧格式也要跟着换，
+          // 否则可能因仍收到软件帧而滤镜失败；这里防抖后重同步一次。
+          if (amdFrcConfig(config.get().video).enabled) scheduleAmdFrcSync(150, false);
+        }
         // eof-reached 是 mpv 在 keep-open 下最可靠的「自然播完」信号；
         // 个别机器上 end-file 可能以 error 结束（例如无音频设备），因此两路都触发并去重。
         if (prop === 'eof-reached') {
@@ -856,6 +912,9 @@ function bindMpvEvents(controller) {
           controller.rewindAfterEof();
         }).catch(() => {});
       }, 300);
+      // AMD 插帧必须在文件加载完成、视频轨/硬解方式确定后再动态追加 amf_frc；
+      // 空闲时提前挂载会在首帧初始化失败时导致 mpv 丢弃视频轨（表现为播放无画面）。
+      if (amdFrcConfig(config.get().video).enabled) scheduleAmdFrcSync(180, amdFrcPendingNotice);
     }).catch(() => {});
   });
   controller.on('file-ended', data => {
@@ -887,6 +946,123 @@ function notifyUI(type, data) {
   if (isAlive(mainWindow) && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('mpv-event', type, data);
   }
+}
+
+/** 把视频配置里的 AMD 插帧字段归一化为稳定结构。 */
+const AMD_FRC_PROFILES = ['auto', 'low', 'high', 'super'];
+const AMD_FRC_MV_SEARCH = ['native', 'performance'];
+function amdFrcConfig(video) {
+  const a = (video && video.amdFrc) || {};
+  return {
+    enabled: !!a.enabled,
+    profile: AMD_FRC_PROFILES.includes(a.profile) ? a.profile : 'auto',
+    mvSearch: AMD_FRC_MV_SEARCH.includes(a.mvSearch) ? a.mvSearch : 'native',
+    fallback: !!a.fallback,
+    indicator: !!a.indicator
+  };
+}
+
+/** 生成 amf_frc 滤镜参数（只写非默认项，避免配置噪音）。 */
+function amdFrcFilterSpec(video) {
+  const c = amdFrcConfig(video);
+  const params = [];
+  if (c.profile !== 'auto') params.push('profile=' + c.profile);
+  if (c.mvSearch !== 'native') params.push('mv-search=' + c.mvSearch);
+  if (c.fallback) params.push('fallback=yes');
+  if (c.indicator) params.push('indicator=yes');
+  return params.length ? `amf_frc=${params.join(':')}` : 'amf_frc';
+}
+
+/** 用户是否在外部视频滤镜链里手写了 amf_frc（与专用开关重复，且 idle 时挂载会在加载文件时黑屏）。 */
+function hasAmfFrcSpec(chain) {
+  return splitTopLevelFilters(chain).some(part => /^(?:@[^:]+:)?amf_frc(?:=|$)/i.test(String(part || '').trim()));
+}
+
+/** 检查指定 mpv.exe 是否带 amf_frc 滤镜（0.42+ 才有；外置旧内核可能没有）。 */
+const mpvAmfSupportCache = new Map();
+function mpvSupportsAmfFrc(exe) {
+  try {
+    if (!exe || !fs.existsSync(exe)) return false;
+    const st = fs.statSync(exe);
+    const key = `${exe}|${st.size}|${st.mtimeMs}`;
+    if (mpvAmfSupportCache.has(key)) return mpvAmfSupportCache.get(key);
+    const r = spawnSync(exe, ['--no-config', '--vf=help'], { timeout: 6000, windowsHide: true, encoding: 'utf8' });
+    const text = `${(r && r.stdout) || ''}\n${(r && r.stderr) || ''}`;
+    const ok = /^\s*amf_frc\s+AMD Frame Rate Conversion filter/m.test(text);
+    mpvAmfSupportCache.set(key, ok);
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * 检测本机真正的 AMD 显卡（硬件 + 已安装 AMD 驱动）。
+ * 关键：不能只看 PCI VEN_1002——Windows Server / 虚拟机里可能只有「Microsoft 基本显示适配器」，
+ * 这种环境下 AMD 驱动接口（AMF FRC）不存在，必须如实报告不可用，不能给一个假开关。
+ */
+function getAmdSupportInfo(force) {
+  const fakeName = process.env.MPCQ_TEST_FAKE_AMD;
+  const filterAvailable = mpvSupportsAmfFrc(platformMpv());
+  if (fakeName) {
+    const name = fakeName === '1' ? 'AMD Radeon RX 7900 XTX' : fakeName;
+    return {
+      at: Date.now(),
+      hardware: [{ name, pnp: 'PCI\\VEN_1002' }],
+      adapters: [{ name, pnp: 'PCI\\VEN_1002' }],
+      reason: '',
+      filterAvailable,
+      fake: true
+    };
+  }
+  if (!force && amdAdapterCache && Date.now() - amdAdapterCache.at < 30000) {
+    // 每次刷新 filterAvailable（可能有缓存，开销极小），适配器列表用 30 秒缓存。
+    return { ...amdAdapterCache, filterAvailable };
+  }
+  const info = { at: Date.now(), hardware: [], adapters: [], reason: '', filterAvailable };
+  if (process.platform !== 'win32') {
+    info.reason = 'AMD 插帧（AFMF）仅支持 Windows';
+    amdAdapterCache = info;
+    return info;
+  }
+  try {
+    const ps = "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " +
+      'Get-CimInstance Win32_VideoController | Select-Object Name,PNPDeviceID,AdapterCompatibility,DriverProviderName | ConvertTo-Json -Compress';
+    const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+      timeout: 7000, windowsHide: true, encoding: 'utf8'
+    });
+    const text = String((r && r.stdout) || '').trim();
+    if (!text) throw new Error((r && r.stderr ? String(r.stderr).slice(0, 200) : '无输出'));
+    let raw;
+    try { raw = JSON.parse(text); } catch (e) {
+      const start = text.indexOf('['), startObj = text.indexOf('{');
+      const idx = start >= 0 && (startObj < 0 || start < startObj) ? start : startObj;
+      raw = idx >= 0 ? JSON.parse(text.slice(idx)) : [];
+    }
+    const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+    for (const a of list) {
+      const name = String((a && a.Name) || '').trim();
+      const pnp = String((a && a.PNPDeviceID) || '');
+      const compat = String((a && a.AdapterCompatibility) || '');
+      const provider = String((a && a.DriverProviderName) || '');
+      const amdHw = /VEN_1002/i.test(pnp) || /AMD|Radeon/i.test(name) || /AMD|Radeon/i.test(compat);
+      if (!amdHw) continue;
+      info.hardware.push({ name, pnp });
+      const basic = /Microsoft|基本显示|Basic Display/i.test(name) || /Microsoft/i.test(provider) || !name;
+      const realAmdDriver = !basic && (/AMD|Radeon/i.test(name) || /AMD|Advanced Micro Devices|Radeon/i.test(provider) || /AMD|Advanced Micro Devices|Radeon/i.test(compat));
+      if (realAmdDriver) info.adapters.push({ name, pnp });
+    }
+    if (!info.hardware.length) info.reason = '未检测到 AMD 显卡硬件';
+    else if (!info.adapters.length) {
+      const shown = info.hardware.map(h => h.name || '未知设备').filter(Boolean).join('、');
+      info.reason = `检测到 AMD 显卡硬件（${shown}），但当前未安装可用的 AMD 显卡驱动，无法使用 AMD 插帧（AFMF）`;
+    }
+  } catch (e) {
+    info.reason = '无法读取显卡驱动信息：' + String((e && e.message) || e).split(/\r?\n/)[0].slice(0, 120);
+  }
+  amdAdapterCache = info;
+  return info;
 }
 
 /** 组合最终生效的音频滤镜链：外部音频滤镜在前，响度归一化在后。 */
@@ -941,7 +1117,21 @@ async function applyManagedFilterChain(kind, parts) {
   if (!Array.isArray(parts)) parts = splitTopLevelFilters(parts);
   const gen = ++managedFilterState.gen;
   const specs = labelFilterParts(parts, kind, gen);
-  const oldLabels = kind === 'vf' ? managedFilterState.vfLabels : managedFilterState.afLabels;
+  let oldLabels = kind === 'vf' ? managedFilterState.vfLabels.slice() : managedFilterState.afLabels.slice();
+  // AMD FRC 有状态且不支持同时存在两个 amf_frc 实例：重建含 amf_frc 的视频链时，
+  // 先移除旧的 amf_frc / format=d3d11 再追加新滤镜，避免瞬时双实例导致插帧叠倍或初始化失败。
+  const newHasAmf = kind === 'vf' && specs.some(it => /^amf_frc(?:=|$)/i.test(it.spec));
+  if (newHasAmf && kind === 'vf' && managedFilterState.vfItems.length) {
+    const keepItems = [];
+    for (const it of managedFilterState.vfItems) {
+      if (/^(?:amf_frc(?:=|$)|format=d3d11$)/i.test(it.spec)) {
+        await mpv.command('vf', 'remove', '@' + it.label).catch(() => {});
+      } else keepItems.push(it);
+    }
+    managedFilterState.vfItems = keepItems;
+    managedFilterState.vfLabels = keepItems.map(it => it.label);
+    oldLabels = keepItems.map(it => it.label);
+  }
   const added = [];
   try {
     for (const it of specs) {
@@ -954,16 +1144,41 @@ async function applyManagedFilterChain(kind, parts) {
   }
   for (const label of oldLabels) await mpv.command(kind, 'remove', '@' + label).catch(() => {});
   const nextLabels = specs.map(s => s.label);
-  if (kind === 'vf') managedFilterState.vfLabels = nextLabels;
-  else managedFilterState.afLabels = nextLabels;
+  if (kind === 'vf') {
+    managedFilterState.vfLabels = nextLabels;
+    managedFilterState.vfItems = specs.map(s => ({ label: s.label, spec: s.spec }));
+  } else managedFilterState.afLabels = nextLabels;
 }
 
-/** 把 external 滤镜 + 响度归一化同步到 mpv；值没变化时跳过，保留 mpv.conf 里的基础滤镜。 */
-async function applyExternalFiltersToMpv(external, audio) {
+/** 临时挂载再移除滤镜，用于保存前校验；不改动当前正在使用的标签链。 */
+async function testManagedFilterParts(kind, parts) {
   if (!mpv || !mpv.ready) return;
-  const vfKey = String((external && external.videoFilters) || '').trim();
+  const gen = ++managedFilterState.gen;
+  const specs = labelFilterParts(parts, 'test_' + kind, gen);
+  const added = [];
+  try {
+    for (const it of specs) {
+      await mpv.command(kind, 'add', `@${it.label}:${it.spec}`);
+      added.push(it.label);
+    }
+  } catch (e) {
+    for (const label of added) await mpv.command(kind, 'remove', '@' + label).catch(() => {});
+    throw e;
+  }
+  for (const label of added) await mpv.command(kind, 'remove', '@' + label).catch(() => {});
+}
+
+/** 把 external 滤镜 + AMD 插帧 + 响度归一化同步到 mpv；值没变化时跳过，保留 mpv.conf 里的基础滤镜。 */
+async function applyFiltersToMpv(external, audio, video, amdOpts) {
+  if (!mpv || !mpv.ready) return;
+  const vParts = splitTopLevelFilters(external && external.videoFilters);
+  if (amdOpts && amdOpts.enabled && amdOpts.spec) {
+    if (amdOpts.upload) vParts.push('format=d3d11');
+    vParts.push(amdOpts.spec);
+  }
+  const vfKey = JSON.stringify(vParts);
   if (vfKey !== managedFilterState.vfKey) {
-    await applyManagedFilterChain('vf', splitTopLevelFilters(vfKey));
+    await applyManagedFilterChain('vf', vParts);
     managedFilterState.vfKey = vfKey;
   }
   const afChain = composeAudioFilterChain(external, audio);
@@ -973,11 +1188,83 @@ async function applyExternalFiltersToMpv(external, audio) {
   }
 }
 
-/** 串行执行滤镜链同步：每一步等上一步结束，失败不阻断队列。 */
-function queueExternalFiltersSync(external, audio) {
-  const run = filterApplyQueue.then(() => applyExternalFiltersToMpv(external, audio));
+function scheduleAmdFrcSync(delay, showToast) {
+  if (amdFrcSyncTimer) { clearTimeout(amdFrcSyncTimer); amdFrcSyncTimer = null; }
+  amdFrcSyncTimer = setTimeout(() => {
+    amdFrcSyncTimer = null;
+    queueAmdFrcSync(!!showToast).catch(() => {});
+  }, Math.max(0, Number(delay) || 0));
+}
+
+function queueAmdFrcSync(showToast) {
+  const run = filterApplyQueue.then(() => syncAmdFrcNow(!!showToast));
   filterApplyQueue = run.catch(() => {});
   return run;
+}
+
+/**
+ * 同步 AMD AFMF 滤镜（amf_frc）。
+ * 关键：只能在视频文件真正加载后动态追加；在 idle 时挂载 amf_frc 会延迟到首帧初始化，
+ * 初始化失败会让 mpv 丢弃视频轨（黑屏无画面）。这里失败会立刻退回普通滤镜链并提示。
+ */
+async function syncAmdFrcNow(showToast) {
+  if (!mpv || !mpv.ready) return;
+  const s = config.get();
+  const ext = s.external || {};
+  const cfg = amdFrcConfig(s.video);
+  if (!cfg.enabled) {
+    await applyFiltersToMpv(ext, s.audio, s.video, null).catch(() => {});
+    amdFrcRuntime = { state: 'off', error: '', filter: '', upload: false };
+    amdFrcLastFailureToast = '';
+    amdFrcPendingNotice = false;
+    return;
+  }
+  const [loadedPath, tracks, hwcur] = await Promise.all([
+    mpv.getProperty('path').catch(() => null),
+    mpv.getProperty('track-list').catch(() => null),
+    mpv.getProperty('hwdec-current').catch(() => null)
+  ]);
+  const hasVideo = Array.isArray(tracks) && tracks.some(t => t && t.type === 'video' && t.selected);
+  const spec = amdFrcFilterSpec(s.video);
+  if (!loadedPath || !hasVideo) {
+    // 等待视频加载或纯音频文件：先保持普通滤镜链，避免空闲挂载 amf_frc。
+    await applyFiltersToMpv(ext, s.audio, s.video, null).catch(() => {});
+    amdFrcRuntime = { state: 'pending', error: '', filter: spec, upload: false };
+    return;
+  }
+  const effHwdec = s.video && s.video.hwdec === 'no' ? 'no' : 'd3d11va';
+  const hw = String(hwcur || '').toLowerCase();
+  // hwdec-current 尚未返回时按配置推断；之后若硬件解码实际不可用（变为 no），
+  // 监听 hwdec-current 会再次触发同步，自动改用 format=d3d11 上传帧。
+  const upload = hw ? hw !== 'd3d11va' : (effHwdec === 'no');
+  try {
+    await applyFiltersToMpv(ext, s.audio, s.video, { enabled: true, upload, spec });
+    amdFrcRuntime = { state: 'active', error: '', filter: spec, upload };
+    const wasFailed = amdFrcLastFailureToast !== '';
+    amdFrcLastFailureToast = '';
+    if (showToast || amdFrcPendingNotice) {
+      amdFrcPendingNotice = false;
+      notifyUI('toast', { text: `AMD 插帧已生效（${spec}${upload ? '，D3D11 上传帧' : '，D3D11VA 直通'}）`, ms: 3000 });
+    }
+    if (wasFailed || showToast) notifyUI('amd-frc-status', getRenderStatus().amdFrc);
+  } catch (e) {
+    let raw = String((e && e.message) || e || '').replace(/^error:\s*/i, '').trim();
+    if (!raw || /^error running command:?$/i.test(raw)) {
+      raw = 'amf_frc 滤镜初始化失败（需要支持 AFMF 的 AMD 显卡/驱动，并使用 AMD 显卡进行 D3D11 渲染）';
+    }
+    // 失败立刻退回只有外部滤镜的链路，绝不能留下 amf_frc 导致无画面。
+    await applyFiltersToMpv(ext, s.audio, s.video, null).catch(() => {});
+    amdFrcRuntime = { state: 'failed', error: raw, filter: spec, upload };
+    const key = `${spec}|${upload}`;
+    const shouldNotify = amdFrcPendingNotice || amdFrcLastFailureToast !== key;
+    amdFrcPendingNotice = false;
+    amdFrcLastFailureToast = key;
+    if (shouldNotify) {
+      notifyUI('toast', { text: 'AMD 插帧初始化失败，已自动回退为普通播放。请确认已安装支持 AFMF 的 AMD 显卡驱动（Radeon Software / Adrenalin）', ms: 4800 });
+      notifyUI('amd-frc-status', getRenderStatus().amdFrc);
+    }
+    if (isDev) console.warn('[mpv] AMD FRC failed:', raw);
+  }
 }
 
 /** 规整并校验 external 设置；返回错误文案，合法时返回 null。会就地清理首尾空白。 */
@@ -1034,24 +1321,53 @@ function validateExternalSettings(candidate) {
   if (!EXTERNAL_GPU_PAIRS.has(`${ext.gpuApi}|${ext.gpuContext}`)) {
     return `GPU 接口（${ext.gpuApi}）与上下文（${ext.gpuContext}）不匹配；可用组合：自动+自动、d3d11+d3d11、vulkan+winvk、opengl+win、vulkan+displayvk`;
   }
+  // —— AMD 插帧（AFMF / amf_frc）配置规整与前置校验 ——
+  const video = candidate.video || (candidate.video = {});
+  const amd = video.amdFrc || (video.amdFrc = {});
+  amd.enabled = !!amd.enabled;
+  if (!AMD_FRC_PROFILES.includes(amd.profile)) amd.profile = 'auto';
+  if (!AMD_FRC_MV_SEARCH.includes(amd.mvSearch)) amd.mvSearch = 'native';
+  amd.fallback = !!amd.fallback;
+  amd.indicator = !!amd.indicator;
+  if (hasAmfFrcSpec(ext.videoFilters)) {
+    return '「视频滤镜链」中不能手动填写 amf_frc（会与 AMD 插帧开关冲突，且在未加载视频时挂载可能让播放无画面）。请清空它，改用「画面 → AMD 显卡插帧（AFMF）」开关';
+  }
+  if (amd.enabled) {
+    const info = getAmdSupportInfo(false);
+    if (!info.adapters.length) {
+      return '无法启用 AMD 插帧（AFMF）：' + (info.reason || '未检测到可用的 AMD 显卡驱动') +
+        '。请先安装支持 AFMF 的 AMD 显卡驱动（Radeon Software / Adrenalin）；当前不会保存一个不生效的开关';
+    }
+    const exeForAmf = corePath && fs.existsSync(corePath) ? corePath : platformMpv();
+    if (!mpvSupportsAmfFrc(exeForAmf)) {
+      return '当前 mpv 内核不支持 AMD 插帧滤镜 amf_frc；请使用随包 64 位内核或更新外置 mpv.exe（需 mpv 0.42 及以上）';
+    }
+  }
   return null;
 }
 
-/** 在保存前让 mpv 实际解析一次新的滤镜链，失败则恢复旧链并返回错误。 */
+/** 在保存前让 mpv 实际解析一次变更的外部滤镜，失败则回滚并返回错误；不打扰正在运行的基础链。 */
 async function validateExternalFiltersInMpv(candidate) {
   if (!mpv || !mpv.ready) return null;
   const current = config.get();
-  try {
-    await queueExternalFiltersSync(candidate.external || {}, candidate.audio || {});
-    return null;
-  } catch (e) {
-    // 新滤镜无效：applyManagedFilterChain 已回滚本次新增，这里再把先一步成功替换的另一类链恢复为当前已保存值。
-    await queueExternalFiltersSync(current.external || {}, current.audio || {}).catch(() => {});
-    const raw = String((e && e.message) || e || '').replace(/^error:\s*/i, '').trim();
-    const detail = /error running command/i.test(raw) ? 'mpv 拒绝该滤镜（滤镜名或参数无效）'
-      : (/unsupported format/i.test(raw) ? '滤镜格式无效' : raw);
-    return '外部滤镜无效（请检查 mpv 滤镜语法）' + (detail ? '：' + detail : '');
-  }
+  const run = filterApplyQueue.then(async () => {
+    try {
+      const candVf = String((candidate.external && candidate.external.videoFilters) || '').trim();
+      const curVf = String((current.external && current.external.videoFilters) || '').trim();
+      if (candVf !== curVf) await testManagedFilterParts('vf', splitTopLevelFilters(candVf));
+      const candAf = composeAudioFilterChain(candidate.external, candidate.audio);
+      const curAf = composeAudioFilterChain(current.external, current.audio);
+      if (candAf !== curAf) await testManagedFilterParts('af', splitTopLevelFilters(candAf));
+      return null;
+    } catch (e) {
+      const raw = String((e && e.message) || e || '').replace(/^error:\s*/i, '').trim();
+      const detail = /error running command/i.test(raw) ? 'mpv 拒绝该滤镜（滤镜名或参数无效）'
+        : (/unsupported format/i.test(raw) ? '滤镜格式无效' : raw);
+      return '外部滤镜无效（请检查 mpv 滤镜语法）' + (detail ? '：' + detail : '');
+    }
+  });
+  filterApplyQueue = run.catch(() => {});
+  return run;
 }
 
 // ---------- 自动更新 ----------
@@ -1220,7 +1536,12 @@ function applySettingsToMpv(prev, force) {
   // 续播记录统一由播放器在「停止/退出」时显式写入；让 mpv 自动保存
   // 会在片尾竞态写回位置，导致播完重开偶发续播而不是从头播放。
   set('save-position-on-quit', 'no');
-  set('hwdec', s.video.hwdec);
+  // 启用 AMD 插帧时必须用 D3D11VA 帧喂给 amf_frc；若用户明确选「关闭」硬解，则保持软件解码并走 format=d3d11 上传路径。
+  const amdOn = amdFrcConfig(s.video).enabled;
+  const effectiveHwdec = amdOn && s.video.hwdec !== 'no' ? 'd3d11va' : s.video.hwdec;
+  if (changed(x => x.video.hwdec) || changed(x => amdFrcConfig(x.video).enabled) || force) {
+    set('hwdec', effectiveHwdec);
+  }
   // vo 只能在启动时通过命令行参数指定（见 initMpv），运行中修改无效。
   set('keepaspect', s.video.keepaspect ? 'yes' : 'no');
   set('deinterlace', s.video.deinterlace ? 'yes' : 'no');
@@ -1244,8 +1565,10 @@ function applySettingsToMpv(prev, force) {
   // 这里只在值变化时写入，避免每保存一次设置就重建滤镜链或打断当前解码。
   const ext = s.external || {};
   if (changed(x => (x.external && x.external.videoFilters) || '') ||
-      changed(x => composeAudioFilterChain(x.external, x.audio))) {
-    queueExternalFiltersSync(ext, s.audio).catch(() => {});
+      changed(x => composeAudioFilterChain(x.external, x.audio)) ||
+      changed(x => JSON.stringify(amdFrcConfig(x.video)))) {
+    // AMD 插帧可能随文件/硬解状态切换 format=d3d11 上传路径，统一走完整的视频滤镜同步。
+    scheduleAmdFrcSync(0, false);
   }
   if (changed(x => (x.external && x.external.videoDecoder) || '')) set('vd', ext.videoDecoder || '');
   if (changed(x => (x.external && x.external.audioDecoder) || '')) set('ad', ext.audioDecoder || '');
@@ -1677,8 +2000,11 @@ function registerIpc() {
   const rendererFieldsChanged = (oldS, newS) => {
     const oldExt = (oldS && oldS.external) || {};
     const newExt = (newS && newS.external) || {};
+    const oldAmd = !!(oldS && oldS.video && oldS.video.amdFrc && oldS.video.amdFrc.enabled);
+    const newAmd = !!(newS && newS.video && newS.video.amdFrc && newS.video.amdFrc.enabled);
     return ['corePath', 'vo', 'gpuApi', 'gpuContext'].some(k => String(oldExt[k] || '') !== String(newExt[k] || ''))
-      || String((oldS && oldS.video && oldS.video.vo) || '') !== String((newS && newS.video && newS.video.vo) || '');
+      || String((oldS && oldS.video && oldS.video.vo) || '') !== String((newS && newS.video && newS.video.vo) || '')
+      || oldAmd !== newAmd; // 开关 AMD 插帧需要切换 D3D11 上下文/D3D11VA 硬解，必须重启 mpv 才彻底生效
   };
   ipcMain.handle('app:set-settings', async (_e, patch) => {
     // config.get() 返回内部对象引用，config.save() 会原地合并；先深拷贝，避免保存后无法比较变更前状态。
@@ -1690,6 +2016,13 @@ function registerIpc() {
     if (extErr) throw new Error(extErr);
     const filterErr = await validateExternalFiltersInMpv(candidate);
     if (filterErr) throw new Error(filterErr);
+    const oldAmdCfg = amdFrcConfig(current.video);
+    const newAmdCfg = amdFrcConfig(candidate.video);
+    if (oldAmdCfg.enabled !== newAmdCfg.enabled) {
+      amdFrcPendingNotice = newAmdCfg.enabled;
+      amdFrcRuntime = { state: 'off', error: '', filter: '', upload: false };
+    }
+    if (JSON.stringify(oldAmdCfg) !== JSON.stringify(newAmdCfg)) amdFrcLastFailureToast = '';
     const saved = config.save(candidate);
     applySaved(prev);
     notifyUI('settings-changed', saved);
@@ -1703,6 +2036,9 @@ function registerIpc() {
   });
   ipcMain.handle('app:reset-settings', () => {
     const current = JSON.parse(JSON.stringify(config.get()));
+    amdFrcPendingNotice = false;
+    amdFrcLastFailureToast = '';
+    amdFrcRuntime = { state: 'off', error: '', filter: '', upload: false };
     const saved = config.reset();
     applySaved();
     notifyUI('settings-changed', saved);

@@ -81,6 +81,21 @@ const EN = {
     'No hardware decoder is available on this device; playback still uses software decoding',
   '此处为设置值；实际生效值见「扩展」页的当前渲染状态。无可用硬件解码器时即使选自动，实际也会是 no（软件解码）':
     'This is the configured value; see the current render status on the Extensions page for the actual value. If no hardware decoder is available, even Auto reports no (software decoding).',
+  '此处为设置值；实际生效值见「扩展」页的当前渲染状态。无可用硬件解码器时即使选自动，实际也会是 no（软件解码）。启用 AMD 插帧时若不是「关闭」，会自动使用 D3D11VA 硬解':
+    'This is the configured value; see the current render status on the Extensions page for the actual value. If no hardware decoder is available, even Auto reports no (software decoding). When AMD interpolation is enabled, D3D11VA is used automatically unless this is Off.',
+  'AMD 显卡插帧（AFMF）': 'AMD Frame Interpolation (AFMF)',
+  'AMD 插帧（AFMF）状态': 'AMD interpolation (AFMF) status',
+  '启用 AMD 插帧（AFMF）': 'Enable AMD interpolation (AFMF)',
+  '插帧质量档位': 'Interpolation quality profile',
+  '低（省性能）': 'Low (lighter load)', '高（≤1440p）': 'High (≤1440p)', '超高（≥1440p）': 'Ultra (≥1440p)',
+  '运动搜索模式': 'Motion search mode', '原生（质量优先）': 'Native (quality first)', '性能优先': 'Performance first',
+  '低置信度时帧混合': 'Frame blending at low confidence',
+  '显示 AFMF 指示器': 'Show AFMF indicator',
+  '刷新 AMD 插帧状态': 'Refresh AMD interpolation status',
+  'AMD 显卡 / 驱动': 'AMD GPU / driver', '插帧滤镜': 'Interpolation filter',
+  '当前状态': 'Current state', '滤镜后帧率': 'Post-filter frame rate',
+  '滤镜后帧率：': 'Post-filter frame rate: ',
+  '无法读取 AMD 插帧状态': 'Unable to read AMD interpolation status',
   '设置硬件解码失败：': 'Failed to set hardware decoding: ',
   'gpu-next（推荐）': 'gpu-next (recommended)',
   '视频输出': 'Video output', '保持宽高比': 'Keep aspect ratio',
@@ -141,6 +156,8 @@ const EN = {
   '外部滤镜': 'External filters', '视频滤镜链': 'Video filter chain',
   'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜':
     'mpv vf syntax; separate multiple filters with commas; leave empty to disable',
+  'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜。不要在这里手写 amf_frc（请用「画面 → AMD 显卡插帧」开关，播放器会自动处理 D3D11 帧与失败回退）':
+    'mpv vf syntax; separate multiple filters with commas; leave empty to disable. Do not enter amf_frc manually here; use Video → AMD Frame Interpolation instead so D3D11 frames and fallback are handled safely.',
   '音频滤镜链': 'Audio filter chain',
   'mpv af 语法；与「响度归一化」自动组合，保存后立即生效':
     'mpv af syntax; combined automatically with Volume normalization and applied on save',
