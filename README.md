@@ -263,6 +263,7 @@ node scripts/verify-hwdec.js         # v1.14.1 右键硬件解码菜单勾选/�
 node scripts/verify-amd-frc.js       # v1.15.2 AMD 显卡插帧（AFMF / amf_frc）DXGI 适配器检测、D3D11 管线、真实错误诊断、失败回退、重复实例防护与持久化回归（16 项，隔离 APPDATA）
 node scripts/verify-nas-recent.js    # v1.15.2 NAS（SMB UNC）最近播放与停止/重启续播回归（7 项，隔离 APPDATA；使用本机管理共享 UNC 路径）
 node scripts/verify-nas-webdav.js    # v1.15.2 WebDAV 稳定最近播放引用与跨重启续播回归（6 项，隔离 APPDATA；内置本地 WebDAV 服务）
+node scripts/verify-play-interactions.js  # 播放区交互回归（7 项，含 v1.15.3 停止后播放键三角图标校验）
 ```
 
 这些脚本会实际启动应用或 mpv 并读取真实状态。`verify-all.js` / `diag-real.js` / `diag-drop-html.js` 使用真实 OS 鼠标事件与 Chromium 原生拖放事件，**不调用任何模拟业务回调**——早期版本的 `e2e-fixes.js` 用直接调用 JS 回调的方式自证通过，无法反映真实用户操作路径，已不再作为验收依据。

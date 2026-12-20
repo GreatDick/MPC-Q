@@ -313,9 +313,10 @@ class PlayerController {
 
     const isPaused = !!s.pause;
     const idle = !!s['core-idle'] || !this.mediaLoaded;
+    const showPlayIcon = isPaused || idle;
     const stateText = atEnd ? '已播完' : (idle ? '就绪' : (isPaused ? '已暂停' : '播放中'));
-    this.el.playIcon.classList.toggle('hidden', !isPaused);
-    this.el.pauseIcon.classList.toggle('hidden', isPaused);
+    this.el.playIcon.classList.toggle('hidden', !showPlayIcon);
+    this.el.pauseIcon.classList.toggle('hidden', showPlayIcon);
     // 用 dataset.raw 记录原文：英文界面下 textContent 已被翻译成英文，直接与中文原文比较会每次都重写 DOM。
     if (this.el.statusState.dataset.raw !== stateText) {
       this.el.statusState.dataset.raw = stateText;
@@ -475,6 +476,8 @@ class PlayerController {
     this.audioOnly = false;
     this.state.playlist = [];
     this.state['media-title'] = '';
+    this.state.pause = true;
+    this.state['eof-reached'] = false;
     this.state.duration = 0;
     this.state['time-pos'] = 0;
     this.state['demuxer-cache-time'] = 0;

@@ -142,13 +142,23 @@ async function targetOf(predicate, timeout = 30000) {
     }
     check('播放区滚轮向上增大音量', wheelOk, wheelDetail);
 
-    // 4. 用户停止后双击重播最近视频
+    // 4. 用户停止后播放键恢复三角图标，并双击重播最近视频
+    await ev(ws, 139, `window.mpcq.mpv('set_property',['pause',false]); true`);
+    await sleep(250);
     await ev(ws, 140, `document.getElementById('btn-stop').click(); true`);
     await sleep(600);
     const stoppedProps = await jev(ws, 141, `(async()=>JSON.stringify(await window.mpcq.getProps(['path'])))()`);
     const stoppedLayout = await jev(ws, 142, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
     check('停止后没有正在播放的视频', !stoppedProps.path && stoppedLayout.stoppedByUser === true,
       `path=${JSON.stringify(stoppedProps.path)} stopped=${stoppedLayout.stoppedByUser}`);
+    const stopIconState = await jev(ws, 147, `JSON.stringify((()=>{
+      const play=document.querySelector('#btn-play .i-play');
+      const pause=document.querySelector('#btn-play .i-pause');
+      return {playHidden:play.classList.contains('hidden'),pauseHidden:pause.classList.contains('hidden'),state:document.getElementById('status-state').textContent};
+    })())`);
+    check('停止后播放键显示播放三角而不是暂停图标',
+      stopIconState.playHidden === false && stopIconState.pauseHidden === true,
+      JSON.stringify(stopIconState));
     const replayDbl = await doubleClick(143);
     await sleep(1800);
     const afterReplay = await jev(ws, 146, `(async()=>JSON.stringify(await window.mpcq.getProps(['path'])))()`);
