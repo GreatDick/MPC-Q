@@ -155,12 +155,20 @@ async function targetOf(predicate, timeout = 12000) {
     check('mpv stats 信息命令可执行', tabCmd === 'ok', String(tabCmd));
     const statsConfPath = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
       'MPC-Q', 'mpv', 'script-opts', 'stats.conf');
+    const mpvConfPath = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+      'MPC-Q', 'mpv', 'mpv.conf');
     let statsConf = '';
     try { statsConf = fs.readFileSync(statsConfPath, 'utf8'); } catch (e) { statsConf = ''; }
-    check('Tab 信息面板使用浅青文字与深色描边',
-      /font_color\s*=\s*FFDC78/i.test(statsConf) && /border_color\s*=\s*000000/i.test(statsConf) &&
-      !/font_color\s*=\s*FFFFFF/i.test(statsConf),
-      statsConf.replace(/\s+/g, ' ').trim().slice(0, 180));
+    let mpvConf = '';
+    try { mpvConf = fs.readFileSync(mpvConfPath, 'utf8'); } catch (e) { mpvConf = ''; }
+    check('Tab 信息面板区分标签/数值颜色并启用深色底框',
+      /font_color\s*=\s*FFF3D8/i.test(statsConf) &&
+      /ass_b1\s*=\s*\{\\b1\\1c&HFFFFFF&\}/i.test(statsConf) &&
+      /ass_b0\s*=\s*\{\\b0\\1c&HFFF3D8&\}/i.test(statsConf) &&
+      /border_color\s*=\s*000000/i.test(statsConf) &&
+      !/font_color\s*=\s*(FFDC78|FFFFFF)/i.test(statsConf) &&
+      /^\s*osd-border-style\s*=\s*opaque-box\b/im.test(mpvConf),
+      statsConf.replace(/\s+/g, ' ').trim().slice(0, 180) + ' | mpv=' + mpvConf.replace(/\s+/g, ' ').trim().slice(-120));
 
     // 5. 语言真实切换：回“常规”页，点语言下拉选 English
     await cdpClickSelector(wsS, 240, '#settings-nav .nav-item[data-section="general"]');

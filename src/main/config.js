@@ -129,6 +129,10 @@ screenshot-format=png
 sub-auto=fuzzy
 sub-font-size=48
 slang=zh,en,chi,eng
+
+# OSD（Tab 信息面板 / 屏幕提示）
+# 使用深色底框，避免浅色画面下文字难以辨认。
+osd-border-style=opaque-box
 `;
 
 const DEFAULT_INPUT_CONF = `# MPC-Q — 按键绑定
@@ -173,9 +177,25 @@ Shift+I load-input-conf
 
 function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
 
-// mpv stats 信息面板配色：ASS 颜色为 BBGGRR，FFDC78 = 浅青色。
-// 深色描边 + 不透明文字，避免默认白字在浅色画面上看不清。
+// mpv stats 信息面板配色：ASS 颜色为 BBGGRR。
+// 标签用白色粗体、数值用亮青色，配合深色半透明底框，避免整屏同色且亮画面看不清。
+// ass_b1 / ass_b0 会覆盖 stats.lua 中 bold() 的前景色：标签白色，标签结束后恢复数值亮青色。
 const STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
+# ASS 颜色格式 BBGGRR；白色粗体标签 + 亮青色数值 + 深色底框，亮暗画面都可读。
+font_color=FFF3D8
+ass_b1={\\b1\\1c&HFFFFFF&}
+ass_b0={\\b0\\1c&HFFF3D8&}
+border_color=000000
+border_size=3
+alpha=10
+plot_color=FFE77F
+plot_bg_color=201A14
+plot_bg_border_color=3A4650
+`;
+
+// v1.13.0 的旧默认配色（全屏同色、无底框）。只迁移“完全未改动”的旧默认文件，
+// 用户自行改过 stats.conf 时保持原样。
+const LEGACY_STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
 # ASS 颜色格式 BBGGRR；FFDC78 是浅青色，配黑色描边保证亮画面下可读。
 font_color=FFDC78
 border_color=000000
@@ -185,13 +205,35 @@ plot_color=FFDC78
 plot_bg_color=1A1A1A
 `;
 
-/** 只在新安装时写入默认配色；用户自行修改过 stats.conf 时不覆盖。 */
+/** 写入/升级默认配色；用户自行修改过 stats.conf 时不覆盖。 */
 function ensureStatsStyle(dir) {
   try {
     const optsDir = path.join(dir, 'script-opts');
     ensureDir(optsDir);
     const file = path.join(optsDir, 'stats.conf');
-    if (!fs.existsSync(file)) fs.writeFileSync(file, STATS_OPTS_CONTENT, 'utf8');
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, STATS_OPTS_CONTENT, 'utf8');
+      return;
+    }
+    const cur = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim();
+    if (cur === LEGACY_STATS_OPTS_CONTENT.trim()) {
+      fs.writeFileSync(file, STATS_OPTS_CONTENT, 'utf8');
+    }
+  } catch (e) { /* 只读配置目录时跳过 */ }
+}
+
+/** 老版本升级：为 OSD 提示与 Tab 信息面板启用深色底框，不覆盖用户已设置的边框样式。 */
+function ensureOsdBorderStyleConfig(dir) {
+  try {
+    const conf = path.join(dir, 'mpv.conf');
+    if (!fs.existsSync(conf)) {
+      fs.writeFileSync(conf, DEFAULT_MPV_CONF, 'utf8');
+      return;
+    }
+    const text = fs.readFileSync(conf, 'utf8');
+    if (/^\s*osd-border-style\s*=/m.test(text)) return;
+    fs.appendFileSync(conf,
+      '\n# Tab 信息面板使用深色底框，提升亮画面可读性\nosd-border-style=opaque-box\n', 'utf8');
   } catch (e) { /* 只读配置目录时跳过 */ }
 }
 
@@ -300,6 +342,7 @@ class ConfigManager {
     if (!fs.existsSync(conf)) fs.writeFileSync(conf, DEFAULT_MPV_CONF, 'utf8');
     if (!fs.existsSync(input)) fs.writeFileSync(input, DEFAULT_INPUT_CONF, 'utf8');
     ensureSavePositionConfig(MPV_CONFIG_DIR);
+    ensureOsdBorderStyleConfig(MPV_CONFIG_DIR);
     ensureInputBindings(MPV_CONFIG_DIR);
     ensureStatsStyle(MPV_CONFIG_DIR);
     this.installBundledPlugins(MPV_CONFIG_DIR);
@@ -308,6 +351,7 @@ class ConfigManager {
     if (custom && path.resolve(custom) !== path.resolve(MPV_CONFIG_DIR)) {
       ensureDir(path.join(custom, 'watch_later'));
       ensureSavePositionConfig(custom);
+      ensureOsdBorderStyleConfig(custom);
       ensureInputBindings(custom);
       ensureStatsStyle(custom);
       this.installBundledPlugins(custom);
