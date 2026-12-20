@@ -1,6 +1,6 @@
 {
   "name": "mpc-q",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "description": "MPC-Q - A modern mpv-based media player for Windows",
   "main": "src/main/index.js",
   "author": "MPC-Q",
@@ -41,7 +41,10 @@
       {
         "from": "vendor/mpv/current",
         "to": "mpv",
-        "filter": ["**/*", "!*.zip"]
+        "filter": [
+          "**/*",
+          "!*.zip"
+        ]
       },
       {
         "from": "src/main/updater-helper.js",
@@ -50,8 +53,20 @@
     ],
     "win": {
       "target": [
-        { "target": "nsis", "arch": ["x64", "ia32"] },
-        { "target": "zip", "arch": ["x64", "ia32"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
       ],
       "artifactName": "MPC-Q-${version}-${arch}.${ext}"
     },

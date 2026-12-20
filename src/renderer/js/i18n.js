@@ -72,7 +72,17 @@ const EN = {
   '画面渲染与解码选项，直接对应 mpv 原生属性。':
     'Rendering and decoding options mapped directly to native mpv properties.',
   '硬件解码': 'Hardware decoding', '关闭': 'Off', '自动': 'Auto',
-  '自动（安全）': 'Auto (safe)', 'gpu-next（推荐）': 'gpu-next (recommended)',
+  '自动（安全）': 'Auto (safe)', '自动（拷贝回内存）': 'Auto (copy back to memory)',
+  'D3D11VA': 'D3D11VA', 'D3D11VA（拷贝）': 'D3D11VA (copy)', 'DXVA2': 'DXVA2',
+  'NVDEC': 'NVDEC', 'NVDEC（拷贝）': 'NVDEC (copy)', 'CUDA': 'CUDA',
+  '当前实际': 'Current actual', '软件解码': 'software decoding',
+  '已保存硬件解码设置：': 'Hardware decoding saved: ',
+  '当前设备无可用硬件解码，实际仍为软件解码':
+    'No hardware decoder is available on this device; playback still uses software decoding',
+  '此处为设置值；实际生效值见「扩展」页的当前渲染状态。无可用硬件解码器时即使选自动，实际也会是 no（软件解码）':
+    'This is the configured value; see the current render status on the Extensions page for the actual value. If no hardware decoder is available, even Auto reports no (software decoding).',
+  '设置硬件解码失败：': 'Failed to set hardware decoding: ',
+  'gpu-next（推荐）': 'gpu-next (recommended)',
   '视频输出': 'Video output', '保持宽高比': 'Keep aspect ratio',
   '开启反交错': 'Enable deinterlacing', '截图格式': 'Screenshot format',
   '音频输出与响度处理。': 'Audio output and loudness processing.',

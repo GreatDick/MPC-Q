@@ -133,6 +133,8 @@ class PlayerController {
     this.state.showOsc = this.showOsc;
     this.state.alwaysOnTop = !!iface.alwaysOnTop;
     this.state.autoplayNext = !!playback.autoplayNext;
+    // 「硬件解码」菜单必须显示用户保存的设置值；实际生效值可能因硬件不可用而为 no，单独保存在 hwdec-current。
+    this.state.hwdecSetting = String((s.video && s.video.hwdec) || 'auto');
     this.keepFrameOnEnd = !playback.autoplayNext || !!playback.keepOpen;
     const bar = document.getElementById('statusbar');
     if (bar) bar.style.display = iface.showStatusBar ? '' : 'none';

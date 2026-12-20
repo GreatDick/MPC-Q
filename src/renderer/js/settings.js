@@ -47,7 +47,7 @@ const SECTIONS = {
       {
         title: '解码',
         rows: [
-          { key: 'video.hwdec', label: '硬件解码', type: 'select', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['auto-copy', '自动（拷贝回内存）'], ['d3d11va', 'D3D11VA'], ['d3d11va-copy', 'D3D11VA（拷贝）'], ['dxva2', 'DXVA2'], ['nvdec', 'NVDEC'], ['nvdec-copy', 'NVDEC（拷贝）'], ['cuda', 'CUDA']] },
+          { key: 'video.hwdec', label: '硬件解码', type: 'select', desc: '此处为设置值；实际生效值见「扩展」页的当前渲染状态。无可用硬件解码器时即使选自动，实际也会是 no（软件解码）', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['auto-copy', '自动（拷贝回内存）'], ['d3d11va', 'D3D11VA'], ['d3d11va-copy', 'D3D11VA（拷贝）'], ['dxva2', 'DXVA2'], ['nvdec', 'NVDEC'], ['nvdec-copy', 'NVDEC（拷贝）'], ['cuda', 'CUDA']] },
           { key: 'video.vo', label: '视频输出', type: 'select', options: [['gpu-next', 'gpu-next（推荐）'], ['gpu', 'gpu'], ['direct3d', 'direct3d']], desc: '修改后保存即自动重启播放内核生效；更多后端与 GPU 选项见「扩展」页' },
           { key: 'video.keepaspect', label: '保持宽高比', type: 'toggle' }
         ]

@@ -44,7 +44,15 @@ class ContextMenu {
       : (loopPlaylist === 'inf' || loopPlaylist === true) ? 'playlist' : 'off';
     const aspectOverride = s['video-aspect-override'];
     const rotate = num(s['video-rotate'], 0);
-    const hwdec = s['hwdec-current'] || s.hwdec || 'no';
+    // 勾选状态必须跟随「设置值」，不能用 hwdec-current（硬件不可用时它永远是 no，会误显示为关闭）。
+    const hwdecSetting = String(s.hwdecSetting || 'auto');
+    const hwdecActualRaw = s['hwdec-current'] || (Array.isArray(s.hwdec) ? s.hwdec[0] : s.hwdec) || '未知';
+    const hwdecActual = String(hwdecActualRaw).toLowerCase() === 'no' ? `${hwdecActualRaw}（${window.t('软件解码')}）` : String(hwdecActualRaw);
+    const hwdecOptions = [
+      ['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['auto-copy', '自动（拷贝回内存）'],
+      ['d3d11va', 'D3D11VA'], ['d3d11va-copy', 'D3D11VA（拷贝）'], ['dxva2', 'DXVA2'],
+      ['nvdec', 'NVDEC'], ['nvdec-copy', 'NVDEC（拷贝）'], ['cuda', 'CUDA']
+    ];
     const playing = hasMedia;
     // mpv 返回的比例是浮点数（如 1.33333333333333），不能用字符串全等比较。
     const aspectAuto = aspectOverride === undefined || aspectOverride === null || aspectOverride === -1 ||
@@ -154,8 +162,11 @@ class ContextMenu {
           this.radio('2.35:1', 'aspect:2.35', aspectIs(2.35))
         ], playing),
         this.sub('旋转画面', [0, 90, 180, 270].map(v => this.radio(`${v}°`, `rotate:${v}`, rotate === v)), playing),
-        this.sub('硬件解码', ['no', 'auto', 'auto-safe', 'd3d11va', 'nvdec'].map(v =>
-          this.radio(v === 'no' ? '关闭' : v, `hwdec:${v}`, String(hwdec) === v))),
+        this.sub('硬件解码', [
+          this.item(`${window.t('当前实际')}：${hwdecActual}`, 'noop', false),
+          this.sep(),
+          ...hwdecOptions.map(([v, label]) => this.radio(label, `hwdec:${v}`, hwdecSetting === v))
+        ]),
         this.sep(),
         this.sub('画面调节', [
           this.item('亮度 +5', 'adjust:brightness:5', playing),
@@ -308,7 +319,26 @@ class ContextMenu {
     if (id.startsWith('screenshot:')) return mpv('screenshot', [id.slice(11)]);
     if (id.startsWith('aspect:')) return mpv('set_property', ['video-aspect-override', Number(id.slice(7))]);
     if (id.startsWith('rotate:')) return mpv('set_property', ['video-rotate', Number(id.slice(7))]);
-    if (id.startsWith('hwdec:')) return mpv('set_property', ['hwdec', id.slice(6)]);
+    if (id.startsWith('hwdec:')) {
+      const value = id.slice(6);
+      try {
+        const saved = await api.setSettings({ video: { hwdec: value } });
+        if (this.player) {
+          this.player.state.hwdecSetting = value;
+          if (this.player.applySettings && saved) this.player.applySettings(saved);
+        }
+        if (value !== 'no') {
+          const p = await api.getProps(['hwdec-current']).catch(() => ({}));
+          if (String((p && p['hwdec-current']) || '').toLowerCase() === 'no') {
+            this.h.toast(window.t('已保存硬件解码设置：') + value + '；' + window.t('当前设备无可用硬件解码，实际仍为软件解码'));
+          }
+        }
+        return saved;
+      } catch (e) {
+        this.h.toast(window.t('设置硬件解码失败：') + String((e && e.message) || e));
+      }
+      return;
+    }
     if (id.startsWith('volume:')) return mpv('add', ['volume', Number(id.slice(7))]);
     if (id.startsWith('adjust:')) {
       const [, prop, delta] = id.split(':');
