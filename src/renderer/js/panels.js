@@ -92,17 +92,19 @@
       const selected = String(t.id) === String(current);
       const title = t.title || t.lang || `${kind === 'audio' ? '音轨' : '字幕'} ${t.id}`;
       const tags = [];
-      if (t.default) tags.push(tr('默认'));
-      if (t.external) tags.push(tr('外挂'));
+      if (t.default) tags.push('默认');
+      if (t.external) tags.push('外挂');
       return `<button data-id="${t.id}" class="${selected ? 'selected' : ''}" title="${escapeAttr(title)}">
         ${escapeHtml(title)}${tags.length ? ' · ' + tags.map(escapeHtml).join(' · ') : ''}
       </button>`;
     }).join('');
     const offLabel = kind === 'sub' ? '关闭字幕' : '禁用音频';
-    trackMenu.innerHTML = `<div class="panel-head"><h3>${tr(labels[kind] || kind)}</h3>
-      <button class="icon-btn" data-close="1" title="${escapeAttr(tr('关闭'))}">✕</button></div>` +
-      (rows || `<div class="panel-empty">${tr('无可用轨道')}</div>`) +
-      `<button data-id="no" class="${offValue ? 'selected' : ''}">${tr(offLabel)}</button>`;
+    // 写入中文原文，由 i18n 统一翻译并记录原文，保证切换语言时已打开的面板也能跟着切换。
+    trackMenu.innerHTML = `<div class="panel-head"><h3>${labels[kind] || kind}</h3>
+      <button class="icon-btn" data-close="1" title="关闭">✕</button></div>` +
+      (rows || `<div class="panel-empty">无可用轨道</div>`) +
+      `<button data-id="no" class="${offValue ? 'selected' : ''}">${offLabel}</button>`;
+    if (window.i18n && window.i18n.applyNow) window.i18n.applyNow(trackMenu);
     trackMenu.querySelector('[data-close]').addEventListener('click', hideAll);
     trackMenu.querySelectorAll('button[data-id]').forEach(b => {
       b.addEventListener('click', () => {
@@ -151,11 +153,12 @@
       return `<li data-index="${i}" class="${isCurrent ? 'current' : ''}">
         <span class="idx">${String(i + 1).padStart(2, '0')}</span>
         <span class="name" title="${escapeAttr(raw || name)}">${escapeHtml(name)}</span>
-        <span class="mv up" data-up="${i}" title="${escapeAttr(tr('在列表中上移'))}">↑</span>
-        <span class="mv down" data-down="${i}" title="${escapeAttr(tr('在列表中下移'))}">↓</span>
-        <span class="minus" data-remove="${i}" title="${escapeAttr(tr('从播放列表移除'))}">✕</span>
+        <span class="mv up" data-up="${i}" title="在列表中上移">↑</span>
+        <span class="mv down" data-down="${i}" title="在列表中下移">↓</span>
+        <span class="minus" data-remove="${i}" title="从播放列表移除">✕</span>
       </li>`;
     }).join('');
+    if (window.i18n && window.i18n.applyNow) window.i18n.applyNow(plItems);
     const countEl = document.getElementById('playlist-count');
     if (countEl) countEl.textContent = String(items.length);
     bindPlaylistRows(items);
@@ -276,11 +279,13 @@
     else if (kind === 'mediainfo') renderMediaInfo(payload);
     else if (kind === 'about') {
       const v = payload || {};
-      document.getElementById('about-info').innerHTML = `
-        <span>${escapeHtml(tr('应用版本'))}</span><strong>v${escapeHtml(v.app || '—')}</strong>
+      const infoEl = document.getElementById('about-info');
+      infoEl.innerHTML = `
+        <span>应用版本</span><strong>v${escapeHtml(v.app || '—')}</strong>
         <span>Electron</span><strong>${escapeHtml(v.electron || '—')}</strong>
-        <span>${escapeHtml(tr('架构'))}</span><strong>${v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
-        <span>${escapeHtml(tr('内核'))}</span><strong>${escapeHtml(v.mpvVersion || 'mpv')}</strong>`;
+        <span>架构</span><strong>${v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
+        <span>内核</span><strong>${escapeHtml(v.mpvVersion || 'mpv')}</strong>`;
+      if (window.i18n && window.i18n.applyNow) window.i18n.applyNow(infoEl);
       show('about');
     } else if (kind === 'drop-hint') {
       // 拖放时视频窗口已被临时隐藏，提示可以直接覆盖在视频区上；不影响已打开的侧栏面板。

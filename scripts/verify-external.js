@@ -353,6 +353,9 @@ async function waitFor(fn, timeout = 7000, step = 200) {
     check('保存成功后独立设置窗口已关闭', !stStillOpen);
 
     // 清理运行中的滤镜，保持重启场景干净
+    // 切换到自定义渲染器时播放内核已热重启，运行中手动追加的基础滤镜被清空；这里重新模拟 mpv.conf 里的基础滤镜。
+    await ev(ws, `window.mpcq.mpv('vf',['add','lavfi=[hflip]']); true`);
+    await sleep(150);
     await apply(ws, { external: { videoFilters: '', audioFilters: '', videoDecoder: '', audioDecoder: '' } });
     p = await props(ws, ['vf', 'af']);
     check('清空外部滤镜只移除播放器管理的滤镜，保留基础滤镜',

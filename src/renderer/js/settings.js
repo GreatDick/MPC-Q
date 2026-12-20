@@ -48,7 +48,7 @@ const SECTIONS = {
         title: '解码',
         rows: [
           { key: 'video.hwdec', label: '硬件解码', type: 'select', options: [['no', '关闭'], ['auto', '自动'], ['auto-safe', '自动（安全）'], ['auto-copy', '自动（拷贝回内存）'], ['d3d11va', 'D3D11VA'], ['d3d11va-copy', 'D3D11VA（拷贝）'], ['dxva2', 'DXVA2'], ['nvdec', 'NVDEC'], ['nvdec-copy', 'NVDEC（拷贝）'], ['cuda', 'CUDA']] },
-          { key: 'video.vo', label: '视频输出', type: 'select', options: [['gpu-next', 'gpu-next（推荐）'], ['gpu', 'gpu'], ['direct3d', 'direct3d']], desc: '修改后需重启播放器；更多后端与 GPU 选项见「扩展」页' },
+          { key: 'video.vo', label: '视频输出', type: 'select', options: [['gpu-next', 'gpu-next（推荐）'], ['gpu', 'gpu'], ['direct3d', 'direct3d']], desc: '修改后保存即自动重启播放内核生效；更多后端与 GPU 选项见「扩展」页' },
           { key: 'video.keepaspect', label: '保持宽高比', type: 'toggle' }
         ]
       },
@@ -99,7 +99,7 @@ const SECTIONS = {
   },
   external: {
     title: '扩展',
-    desc: '外部滤镜、解码器与渲染器（mpv 原生能力）。滤镜与解码器保存后立即生效，外部渲染器参数在重启播放器后生效。注意：mpv 不支持加载 madVR 等 DirectShow 外部渲染器，这里可切换 mpv 的视频输出驱动与 GPU 后端（--vo / --gpu-api / --gpu-context）。',
+    desc: '外部滤镜、解码器与渲染器（mpv 原生能力）。滤镜与解码器保存后立即生效；外部渲染器参数保存后会自动重启播放内核生效，如果所选后端在当前设备不可用会自动回退到兼容模式。注意：mpv 不支持加载 madVR 等 DirectShow 外部渲染器，这里可切换 mpv 的视频输出驱动与 GPU 后端（--vo / --gpu-api / --gpu-context）。',
     groups: [
       {
         title: '外部滤镜',
@@ -116,7 +116,7 @@ const SECTIONS = {
         ]
       },
       {
-        title: '外部渲染器（重启播放器后生效）',
+        title: '外部渲染器（保存后自动应用）',
         rows: [
           { key: 'external.vo', label: '视频输出驱动', type: 'select', options: [['', '跟随「画面」页设置'], ['gpu-next', 'gpu-next（libplacebo，推荐）'], ['gpu', 'gpu（着色器渲染）'], ['direct3d', 'direct3d（Direct3D）']], desc: '对应 mpv 的 --vo' },
           { key: 'external.gpuApi', label: 'GPU 接口', type: 'select', options: [['auto', '自动'], ['d3d11', 'Direct3D 11'], ['vulkan', 'Vulkan'], ['opengl', 'OpenGL']], desc: '对应 mpv 的 --gpu-api；切换接口会自动匹配可用的 GPU 上下文；若所选后端在当前显卡不可用请改回自动' },
@@ -217,6 +217,9 @@ class SettingsPanel {
 
   async open(section) {
     this.settings = await this.api.getSettings();
+    // 记录打开窗口时的快照：保存时只提交用户在本窗口实际改动的字段，
+    // 避免用旧快照覆盖主窗口期间发生的变更（最近播放、循环模式、渲染器等）。
+    this.baseSettings = JSON.parse(JSON.stringify(this.settings));
     this.advDraft = null;
     if (isValidSection(section)) this.current = section;
     this.overlay.classList.remove('hidden');
@@ -255,6 +258,13 @@ class SettingsPanel {
     if (!sec) return;
     document.getElementById('settings-title').textContent = sec.title;
     let html = `<p class="section-desc">${sec.desc}</p>`;
+    if (name === 'external') {
+      html += `<div class="setting-group" id="renderer-status-group">
+        <div class="group-title">当前渲染状态</div>
+        <div id="renderer-status" class="renderer-status">正在读取…</div>
+        <div class="renderer-status-actions"><button type="button" class="mini-btn" id="btn-reapply-renderer">重新应用渲染器</button></div>
+      </div>`;
+    }
     for (const group of sec.groups) {
       html += `<div class="setting-group"><div class="group-title">${group.title}</div>`;
       for (const row of group.rows) {
@@ -264,6 +274,58 @@ class SettingsPanel {
     }
     this.body.innerHTML = html;
     this.bindRows(sec.groups);
+    if (name === 'external') {
+      this.renderRendererStatus();
+      const btn = this.body.querySelector('#btn-reapply-renderer');
+      if (btn) {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            await this.api.restartMpv();
+            this.player.showToast('正在重新应用渲染器设置…');
+            for (let i = 0; i < 20; i++) {
+              await new Promise(r => setTimeout(r, 350));
+              const st = await this.api.renderStatus();
+              if (st && st.ready) break;
+            }
+          } catch (e) { /* 忽略 */ }
+          btn.disabled = false;
+          this.renderRendererStatus();
+        });
+      }
+    }
+  }
+
+  /** 读取 mpv 当前实际生效的渲染器与硬解状态（而非仅显示配置值）。 */
+  async renderRendererStatus() {
+    const host = this.body.querySelector('#renderer-status');
+    if (!host) return;
+    try {
+      const st = await this.api.renderStatus();
+      const props = await this.api.getProps(['current-vo', 'gpu-api', 'hwdec-current', 'hwdec']);
+      const activeVo = (props && props['current-vo']) || (st.active && st.active.vo) || '未知';
+      const activeApi = (props && props['gpu-api']) || (st.active && st.active.gpuApi) || 'auto';
+      const activeHw = (props && props['hwdec-current']) || (props && props.hwdec) || '未知';
+      const configured = st && st.configured ? st.configured : {};
+      const configuredText = `${configured.vo || 'gpu-next'} / ${configured.gpuApi || 'auto'}`;
+      const activeText = `${activeVo} / ${activeApi || 'auto'}`;
+      const modeText = st && st.fallback
+        ? `已自动回退为兼容模式（原配置：${configuredText}；当前：${activeText}）`
+        : `按配置运行（${activeText}）`;
+      const hwSet = (this.settings && this.settings.video && this.settings.video.hwdec) || 'auto';
+      const hwText = `实际：${activeHw}（设置：${hwSet}）`;
+      let warn = '';
+      if (String(activeHw).toLowerCase() === 'no') {
+        warn = '<div class="renderer-warning">当前实际在软件解码（CPU）。若已把「硬件解码」设为自动仍显示 no，通常是当前显卡/驱动不支持该视频格式，或设备处于无独立 GPU 的远程桌面/虚拟机环境；若系统只提供 Microsoft Basic Render Driver（WARP 软件适配器），即使选择 gpu-next/gpu，画面也仍由 CPU 软件渲染。</div>';
+      }
+      host.innerHTML = `
+        <div class="renderer-status-row"><span class="renderer-status-label">内核状态</span><span class="renderer-status-value">${st && st.ready ? '已就绪' : '重启中/未就绪'}</span></div>
+        <div class="renderer-status-row"><span class="renderer-status-label">渲染模式</span><span class="renderer-status-value">${escHtml(modeText)}</span></div>
+        <div class="renderer-status-row"><span class="renderer-status-label">硬件解码</span><span class="renderer-status-value">${escHtml(hwText)}</span></div>
+        ${warn}`;
+    } catch (e) {
+      host.textContent = '无法读取当前渲染状态';
+    }
   }
 
   renderRow(row) {
@@ -396,7 +458,7 @@ class SettingsPanel {
     this.advDraft = draft;
     const customOn = !!draft.useSystemMpvConfig;
     this.body.innerHTML = `
-      <p class="section-desc">这里直接读写 mpv 原生配置文件。把别人做的 .lua / .js 插件放进配置目录的 scripts/ 文件夹后重启播放器即可生效；启用/停用也需要重启。修改配置后点击「保存并应用」，播放时按 <code>Shift+I</code> 可重新载入 input.conf。</p>
+      <p class="section-desc">这里直接读写 mpv 原生配置文件。把别人做的 .lua / .js 插件放进配置目录的 scripts/ 文件夹后重启播放器即可生效；启用/停用也需要重启。修改 mpv.conf 后需重启播放器生效；input.conf 可点击编辑器里的「重载按键」或按 Shift+I 立即重新载入。</p>
       <div class="setting-group">
         <div class="group-title">mpv 配置目录</div>
         <div class="setting-row">
@@ -430,11 +492,11 @@ class SettingsPanel {
           </div>`).join('') : '<div class="script-empty">暂无脚本。把 .lua / .js 文件放入配置目录的 scripts/ 文件夹即可。</div>'}</div>
       </div>
       <div class="editor-block">
-        <div class="editor-head"><h4>mpv.conf</h4><button class="mini-btn" id="reload-config">重新载入</button></div>
+        <div class="editor-head"><h4>mpv.conf</h4><span class="hint-text">修改后重启播放器生效</span></div>
         <textarea id="mpv-conf" spellcheck="false">${escapeHtml(draft.mpvConf)}</textarea>
       </div>
       <div class="editor-block">
-        <div class="editor-head"><h4>input.conf（快捷键绑定）</h4></div>
+        <div class="editor-head"><h4>input.conf（快捷键绑定）</h4><button class="mini-btn" id="reload-config">重载按键</button></div>
         <textarea id="input-conf" spellcheck="false">${escapeHtml(draft.inputConf)}</textarea>
       </div>`;
 
@@ -458,7 +520,7 @@ class SettingsPanel {
     });
     this.body.querySelector('#reload-config').addEventListener('click', async () => {
       await this.api.reloadConfig();
-      this.player.showToast('已重新加载 mpv 配置与快捷键');
+      this.player.showToast('已重新载入 input.conf 与播放设置');
     });
     const bindDraft = (sel, key) => {
       const el = this.body.querySelector(sel);
@@ -614,18 +676,28 @@ class SettingsPanel {
     // 高级页（mpv.conf / input.conf / 目录等）的编辑无论当前停留在哪一页，保存时都要落盘。
     if (this.current === 'advanced') this.captureAdvancedDraft();
     try {
-      if (this.advDraft) {
-        const d = this.advDraft;
-        await this.api.setMpvConf(d.mpvConf);
-        await this.api.setInputConf(d.inputConf);
+      const draft = this.advDraft;
+      if (draft) {
         const adv = this.settings.advanced || (this.settings.advanced = {});
-        adv.screenshotDir = String(d.screenshotDir || '').trim();
-        adv.extraArgs = String(d.extraArgs || '').trim();
-        adv.mpvConfigDir = String(d.mpvConfigDir || '').trim();
-        adv.useSystemMpvConfig = !!d.useSystemMpvConfig;
+        adv.screenshotDir = String(draft.screenshotDir || '').trim();
+        adv.extraArgs = String(draft.extraArgs || '').trim();
+        adv.mpvConfigDir = String(draft.mpvConfigDir || '').trim();
+        adv.useSystemMpvConfig = !!draft.useSystemMpvConfig;
       }
+      // 设置窗口只提交相对打开时快照真正发生变化的字段（深比较）。
+      // 这样不会用旧快照覆盖主窗口独立维护的最近播放/窗口位置，也不会把主窗口刚改过的渲染器/循环模式写回旧值。
+      const payload = diffSettings(this.baseSettings || {}, this.settings || {}) || {};
+      if (payload.playback) delete payload.playback.recentFiles;
+      if (payload.general) delete payload.general.windowBounds;
       // 主进程会校验外部滤镜/解码器/渲染器；无效时抛出错误，此时保留设置窗口与用户输入，方便修改。
-      this.settings = await this.api.setSettings(this.settings);
+      this.settings = await this.api.setSettings(payload);
+      this.baseSettings = JSON.parse(JSON.stringify(this.settings));
+      // 高级页配置文件要在设置校验通过、且新配置目录生效之后才写入，
+      // 避免校验失败却已经落盘，或切换配置目录时把内容写进旧目录。
+      if (draft) {
+        await this.api.setMpvConf(draft.mpvConf);
+        await this.api.setInputConf(draft.inputConf);
+      }
     } catch (e) {
       const msg = String((e && e.message) || e || '')
         .replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
@@ -647,6 +719,20 @@ function escapeHtml(str) {
 
 window.SettingsPanel = SettingsPanel;
 
+
+function diffSettings(base, cur) {
+  if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) {
+    return JSON.stringify(base) === JSON.stringify(cur) ? undefined : cur;
+  }
+  const out = {};
+  let any = false;
+  for (const k of Object.keys(cur)) {
+    const bv = base && typeof base === 'object' && !Array.isArray(base) ? base[k] : undefined;
+    const dv = diffSettings(bv, cur[k]);
+    if (dv !== undefined) { out[k] = dv; any = true; }
+  }
+  return any ? out : undefined;
+}
 
 function escHtml(str) {
   return String(str === undefined || str === null ? '' : str).replace(/[&<>"']/g,

@@ -195,7 +195,7 @@ class ContextMenu {
       this.sep(),
       // 偏好设置与“插件与 mpv 配置”原本打开的是同一个设置窗口，只保留一个入口。
       this.item('偏好设置…\tCtrl+,', 'settings'),
-      this.item('重新加载 mpv 配置', 'reload-config'),
+      this.item('重新载入快捷键与设置', 'reload-config'),
       this.check('显示状态栏', 'statusbar', document.getElementById('statusbar').style.display !== 'none'),
       this.sep(),
       this.item('关于 MPC-Q', 'about')
@@ -249,7 +249,7 @@ class ContextMenu {
     if (id === 'statusbar') return this.h.setStatusBar(document.getElementById('statusbar').style.display === 'none');
     if (id === 'reload-config') {
       await api.reloadConfig();
-      return this.h.toast('已重新加载 mpv 配置与快捷键');
+      return this.h.toast('已重新载入快捷键与播放设置');
     }
     if (id === 'always-on-top') {
       const cur = await api.getSettings();

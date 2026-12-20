@@ -183,7 +183,7 @@ function ensureStatsStyle(dir) {
   } catch (e) { /* 只读配置目录时跳过 */ }
 }
 
-/** 老版本升级：给已有 mpv.conf 补上退出保存位置，不覆盖用户已有设置。 */
+/** 老版本升级：强制让 mpv 不要自行写续播记录（由播放器在停止/退出时显式写入）。 */
 function ensureSavePositionConfig(dir) {
   try {
     const conf = path.join(dir, 'mpv.conf');
@@ -191,16 +191,24 @@ function ensureSavePositionConfig(dir) {
       fs.writeFileSync(conf, DEFAULT_MPV_CONF, 'utf8');
       return;
     }
-    const text = fs.readFileSync(conf, 'utf8');
-    // 显式写了 yes/no 就尊重用户；只有缺这一行时才补。
+    let text = fs.readFileSync(conf, 'utf8');
     if (!/^\s*save-position-on-quit\s*=/m.test(text)) {
       fs.appendFileSync(conf,
         '\n# 续播记录由播放器显式写入（停止/退出），避免片尾竞态写回位置\nsave-position-on-quit=no\n', 'utf8');
+      return;
+    }
+    // 旧版本默认在 mpv.conf 写了 save-position-on-quit=yes。它会在 mpv 退出时
+    // 再次写一遍 watch_later，且此时 start 字段丢失，把播放器刚保存的续播点覆盖成
+    // 只剩 volume 的记录。这里统一纠正为 no，保证退出后续播记录由外壳完整写入。
+    if (/^\s*save-position-on-quit\s*=\s*yes\b/im.test(text)) {
+      text = text.replace(/^(\s*)save-position-on-quit\s*=\s*yes\b.*$/gim,
+        '$1# 续播记录由播放器显式写入（停止/退出），避免 mpv 退出时覆盖续播位置\n$1save-position-on-quit=no');
+      fs.writeFileSync(conf, text, 'utf8');
     }
   } catch (e) { /* 只读配置目录时跳过 */ }
 }
 
-/** 老版本升级：补齐 Tab 信息面板与双击暂停绑定，不覆盖用户自定义按键。 */
+/** 老版本升级：补齐 Tab 信息面板、重载快捷键与双击暂停绑定，不覆盖用户自定义按键。 */
 function ensureInputBindings(dir) {
   try {
     const input = path.join(dir, 'input.conf');
@@ -208,13 +216,41 @@ function ensureInputBindings(dir) {
       fs.writeFileSync(input, DEFAULT_INPUT_CONF, 'utf8');
       return;
     }
-    const text = fs.readFileSync(input, 'utf8');
+    let text = fs.readFileSync(input, 'utf8');
+    let changed = false;
+    // 旧版默认把 q quit / f cycle fullscreen 写进 input.conf，但退出与全屏现在由
+    // Electron 外壳接管：mpv 单独退出会让播放器失去画面与声音，单独全屏会脱离嵌入窗口。
+    // 只处理真正的活动绑定行（行首 q/f），注释行保持不变。
+    if (/^\s*q\s+quit\b/im.test(text)) {
+      text = text.replace(/^(\s*)q\s+quit\b.*$/gim,
+        '$1# q quit  # MPC-Q：退出由外壳保存进度后统一处理，避免 mpv 单独退出导致没有画面');
+      changed = true;
+    }
+    if (/^\s*f\s+cycle\s+fullscreen\b/im.test(text)) {
+      text = text.replace(/^(\s*)f\s+cycle\s+fullscreen\b.*$/gim,
+        '$1# f cycle fullscreen  # MPC-Q：全屏由外壳接管，避免 mpv 脱离嵌入窗口');
+      changed = true;
+    }
     const additions = [];
     if (!/^\s*TAB\s+/m.test(text)) {
       additions.push('\n# 视频信息与解码器信息（mpv 原生 stats）\nTAB script-binding stats/display-stats-toggle\n');
     }
-    if (additions.length) fs.appendFileSync(input, additions.join(''), 'utf8');
+    if (!/^\s*Shift\+I\s+/m.test(text)) {
+      additions.push('\n# 重新载入 input.conf（修改按键绑定后无需重启）\nShift+I load-input-conf\n');
+    }
+    if (additions.length) { text += additions.join(''); changed = true; }
+    if (changed) fs.writeFileSync(input, text, 'utf8');
   } catch (e) { /* 只读配置目录时跳过 */ }
+}
+
+/** 清理旧品牌遗留的桥接脚本，避免与新的 mpcq_bridge.lua 重复绑定右键/滚轮。 */
+function removeLegacyBridge(dir) {
+  try {
+    const legacy = path.join(dir, 'scripts', 'aurora_bridge.lua');
+    if (!fs.existsSync(legacy)) return;
+    const text = fs.readFileSync(legacy, 'utf8');
+    if (text.includes('Aurora Player 输入桥接脚本')) fs.unlinkSync(legacy);
+  } catch (e) { /* 只读或无权限时忽略 */ }
 }
 
 function deepMerge(target, source) {
@@ -255,6 +291,7 @@ class ConfigManager {
     ensureInputBindings(MPV_CONFIG_DIR);
     ensureStatsStyle(MPV_CONFIG_DIR);
     this.installBundledPlugins(MPV_CONFIG_DIR);
+    removeLegacyBridge(MPV_CONFIG_DIR);
     const custom = this.getMpvConfigDir();
     if (custom && path.resolve(custom) !== path.resolve(MPV_CONFIG_DIR)) {
       ensureDir(path.join(custom, 'watch_later'));
@@ -262,6 +299,7 @@ class ConfigManager {
       ensureInputBindings(custom);
       ensureStatsStyle(custom);
       this.installBundledPlugins(custom);
+      removeLegacyBridge(custom);
     }
   }
 

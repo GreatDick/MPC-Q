@@ -3,6 +3,30 @@
 本文件记录 MPC-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.13.0 — 渲染器容错与显示修复、续播点保存、稳定性回归
+
+### 修复的 Bug
+
+- **设置 GPU 渲染器后黑屏无画面**：此前所选 `--gpu-api` / `--gpu-context`（如 Vulkan/winvk）在当前显卡或驱动不可用时，mpv 会直接退出，界面只剩空视频区且没有提示。现在主进程记录当前渲染模式（`configured / safe / direct3d`），启动阶段如 mpv 快速失败会自动按 `gpu-next + 自动` → `direct3d` 顺序回退到可用后端并恢复播放，同时弹出提示；用户保存渲染器设置时会自动热重启 mpv 内核并保留当前文件与进度，不再需要退出整个应用。
+- **播放中 mpv 内核异常退出后无法恢复**：现在监听 mpv 意外退出，有限次数内（最多 2 次，退避）自动重启并恢复当前文件、播放进度与暂停状态；内核稳定运行 8 秒后清零重试计数。用户主动停止或切换文件后不会再用旧快照恢复旧文件；同时修复了自动重启等待期间停止/切文件仍可能重新打开旧文件的竞态。
+- **退出重开丢失上次播放记录点**：真正原因是点击窗口关闭按钮时主窗口先销毁、mpv 的 `--wid` 子窗口随之失效，等到 `before-quit` 才保存时 mpv 返回的 `time-pos`/`duration` 为空，`write-watch-later-config` 写出缺少 `start=` 的记录并覆盖原有记录。现在主窗口 `close` 时先等待 mpv 保存续播点（带超时）再真正关闭，并在退出流程中避免二次写入覆盖；旧版 `mpv.conf` 里的 `save-position-on-quit=yes` 会自动迁移为 `no`，旧版 `input.conf` 中与内置逻辑冲突的 `q` / `f` 绑定会被停用并补上 `Shift+I` 重载快捷键，遗留的 `aurora_bridge.lua` 会被清理。经过旧配置隔离实测，关闭重开后可从上次退出位置继续播放。
+- **右键「关于 MPC-Q」只左移不显示内容**：侧栏面板样式的定位缺陷导致关于面板被推出可视区域，现修正为在右侧正确显示；面板动态内容与中英文切换也一并修复，切换语言后不再退回中文原文。
+- **设置保存覆盖运行时数据**：此前设置页保存会把整个设置快照写回，旧快照中过期的最近播放、窗口布局、循环模式、渲染器等字段会覆盖主进程正在运行的值。现在只提交真正发生变化的字段，并在主进程侧先深拷贝当前配置再比较，避免 `config.get()` 返回内部引用导致差异判断失效。
+- **播完最后一帧被清空 / 空格无法重播**：自然播放结束后默认保持最后一帧画面，按空格可在当前文件从头重新播放（`keep-open=no` 场景也正确进入已结束状态）。
+- **同时拖入视频与字幕只加载视频**：主进程记录待挂载字幕后，在首个匹配的 `file-loaded` 时机挂载字幕/弹幕，不再因加载顺序丢失。
+- **当前渲染状态不透明**：设置 → 扩展新增「当前渲染状态」卡片，展示 mpv 内核是否就绪、当前实际渲染模式/回退状态、实际硬件解码值与配置值；当实际 `hwdec` 为 `no` 时提示当前在软件解码（CPU），并说明在只有 Microsoft Basic Render Driver（WARP 软件适配器）的环境下即使选 `gpu-next`/`gpu` 也会由 CPU 渲染。附「重新应用渲染器」按钮，可在调整显卡/驱动后手动重试。
+
+### 新增与改进
+
+- **渲染器热切换 IPC**：新增 `app:render-status`、`app:restart-mpv`，preload 暴露 `renderStatus()` / `restartMpv()`；设置页保存渲染相关字段（`video.vo`、`external.vo`、`gpuApi`、`gpuContext`）后自动热重启内核。
+- **旧配置自动迁移**：除 `save-position-on-quit` 与快捷键绑定外，启动时清理旧品牌遗留桥接脚本；默认配置目录与自定义 mpv 配置目录都会执行迁移。
+- **新回归脚本**：`scripts/verify-recovery.js`（8 项）与 `scripts/verify-regressions.js`（19 项），均使用隔离 APPDATA 与真实 Electron + mpv 进程；更新 `verify-external.js`、`verify-ui-polish.js` 适配渲染器热重启与菜单项变化。
+
+### 验证
+
+- 本轮全部通过：`verify-recovery` 8/8、`verify-regressions` 19/19、`verify-external` 39/39、`verify-resume` 17/17、`verify-settings` 22/22、`verify-features` 25/25、`verify-usability` 13/13、`verify-ui-polish` 15/15、`verify-play-interactions` 6/6、`verify-key-focus`、`verify-optimization` 43/43、`verify-update` 21/21、`verify-system` 6/6、`verify-network` 30/30、`verify-critical` 18/18。
+- 本机环境只有 `Microsoft 基本显示适配器` 与远程显示适配器，mpv D3D11 日志显示使用 `Microsoft Basic Render Driver`（软件适配器），因此硬件解码实际值为 `no`；状态卡片会如实显示并解释由 CPU 渲染的原因。在带真实 GPU 驱动的机器上选择自动硬解/GPU 渲染器后，卡片会显示实际值供核对。
+
 ## v1.12.0 — 自动连播下一集与外部滤镜 / 解码器 / 渲染器
 
 ### 修复的 Bug

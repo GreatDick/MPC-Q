@@ -216,7 +216,7 @@
       return;
     }
     if (e.key === 'Escape' && player.state.fullscreen) { e.preventDefault(); player.fullscreen(); return; }
-    if (e.key === 'F' || e.key === 'f') { e.preventDefault(); player.fullscreen(); return; }
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'F' || e.key === 'f')) { e.preventDefault(); player.fullscreen(); return; }
     if (e.key === 'F11') { e.preventDefault(); player.fullscreen(); return; }
 
     // 普通 Q：退出整个播放器（先保存进度）。
@@ -227,8 +227,10 @@
     // Enter/N 下一项、Backspace/P 上一项，均走同目录感知的导航而不是裸 playlist-next。
     // 右键菜单标注了 P/N，必须真正绑定，否则就是假快捷键；带修饰键时让位给系统组合键。
     const navKey = !e.ctrlKey && !e.altKey && !e.metaKey;
-    if (e.key === 'Enter' || (navKey && (e.key === 'n' || e.key === 'N'))) { e.preventDefault(); api.playlistStep(1); return; }
-    if (e.key === 'Backspace' || (navKey && (e.key === 'p' || e.key === 'P'))) { e.preventDefault(); api.playlistStep(-1); return; }
+    if (e.key === 'Enter' ? navKey : (navKey && (e.key === 'n' || e.key === 'N'))) { e.preventDefault(); api.playlistStep(1); return; }
+    if (e.key === 'Backspace' ? navKey : (navKey && (e.key === 'p' || e.key === 'P'))) { e.preventDefault(); api.playlistStep(-1); return; }
+    // 空格走播放器统一入口：播放中切换暂停；待机时重播最近文件/打开文件；播完后从头重播。
+    if (e.key === ' ' && navKey) { e.preventDefault(); player.togglePause(); return; }
 
     const key = mpvKey(e);
     // Tab 必须阻止浏览器默认焦点遍历，否则按下后会跳到下一个控件并打断信息面板。

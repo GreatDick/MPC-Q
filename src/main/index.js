@@ -31,12 +31,30 @@ let lastNetworkAction = null; // 最近一次网络地址播放，供端到端�
 let updateInfo = null; // 最近一次检测到的更新信息
 let updateBusy = false; // 更新下载/解压是否进行中
 let lastContextMenuAt = 0; // 右键菜单去重时间戳（mpv 脚本与 Win32 轮询可能同时上报）
+let quitting = false;
 let appliedSnapshot = null; // 上一次成功应用到 mpv 的设置快照，用于只应用发生变化的项
+// 播放内核意外退出/渲染器不可用时的自动恢复状态
+let lastPlaybackPos = 0; // 最近一次 time-pos，恢复播放时用于定位
+let lastPlaybackPaused = false; // 最近一次 pause 状态
+let pendingRestore = null; // {file,pos,paused}：mpv 重启后需要恢复的播放
+let pendingSeekAfterLoad = null; // file-loaded 后延迟执行的恢复 seek/pause
+let mpvRendererMode = 'configured'; // configured | safe | direct3d：当前尝试的启动渲染方案
+let mpvRetryCount = 0; // 同一种渲染方案下连续自动重启次数（避免崩溃死循环）
+let mpvEverReady = false; // 本次 mpv 进程是否已经 ready 过
+let lastMpvStartAt = 0; // 本次 mpv 启动时间
+let mpvActiveStartup = null; // 当前 mpv 实际使用的启动参数（含自动回退后的结果）
+let mpvRestartTimer = null;
+let mpvRestartQueue = Promise.resolve();
+let pendingRestartToast = false;
+let suppressResumeRewind = false; // 重启后按记录位置恢复时，跳过一次「片尾自动回到开头」兜底
+let windowClosePreparing = false; // 关闭主窗口时先保存播放点，防止窗口销毁后 mpv 属性失效
+let skipQuitSave = false; // 关闭窗口前已保存过播放点，before-quit 不再重复写入（避免覆盖成空记录）
 // 「自动播放下一项」：单文件打开（播放列表只有一项）时，播完自动接同目录自然排序的下一集。
 let autoNextPaths = new Set(); // 由自动连播追加进播放列表的文件（用于把连播链延续到第 3 集及以后）
 let autoNextTriggered = false; // 当前文件已触发过 EOF 自动连播检查，避免 end-file 与 eof-reached 重复触发
 let autoNextPending = false; // 正在执行追加/切换，防止并发重复追加
 let autoNextToken = 0; // 每次载入新文件递增，延迟检查时用于判断是否已经切到下一个文件
+let pendingAttach = null; // 随媒体一起拖入的字幕/弹幕：等首个文件加载完成后挂载，避免丢弃或抢跑
 // 外部滤镜以带标签的独立滤镜追加到 mpv（而不是整体覆盖 vf/af 属性），
 // 这样用户在 mpv.conf 里自定义的滤镜会保留；每次变更用新标签替换掉旧标签。
 let managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfKey: '', afKey: '' };
@@ -188,7 +206,7 @@ function createWindow() {
   mainWindow.on('move', scheduleLayout);
   mainWindow.on('enter-full-screen', () => { scheduleLayout(); notifyUI('fullscreen-changed', true); });
   mainWindow.on('leave-full-screen', () => { scheduleLayout(); notifyUI('fullscreen-changed', false); });
-  mainWindow.on('close', () => {
+  mainWindow.on('close', event => {
     if (config.get('general').rememberWindow && !mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
       config.save({ general: { windowBounds: safeWindowBounds(mainWindow.getBounds()) } });
     }
@@ -196,6 +214,26 @@ function createWindow() {
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
     if (urlWindow && !urlWindow.isDestroyed()) urlWindow.close();
     if (nasWindow && !nasWindow.isDestroyed()) nasWindow.close();
+    // 点击窗口关闭按钮时，等主窗口销毁后再保存播放点已经太晚：
+    // --wid 子窗口被销毁后 mpv 的 duration/time-pos 会变成 null，
+    // write-watch-later-config 只会写出 volume，导致续播位置丢失。
+    // 这里在窗口仍然存活时先保存播放点，再真正关闭窗口。
+    if (quitting || windowClosePreparing) return;
+    if (!mpv || !mpv.connected || !mpv.proc || mpv.proc.exitCode !== null) return;
+    if (config.get('playback').rememberPos === false) return;
+    event.preventDefault();
+    windowClosePreparing = true;
+    const finishClose = () => {
+      // 保持 windowClosePreparing=true：随后 mainWindow.close() 会再次进入 close 事件，
+      // 必须直接放行，否则会一直重复保存而无法关闭窗口。
+      skipQuitSave = true; // before-quit 里不再二次保存，避免窗口销毁后用空属性覆盖续播记录
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+      else app.quit();
+    };
+    Promise.race([
+      Promise.resolve().then(() => mpv.savePosition()).catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, 2500))
+    ]).then(finishClose, finishClose);
   });
   mainWindow.on('closed', () => { mainWindow = null; });
 
@@ -462,40 +500,169 @@ function initMpv() {
     width: Math.max(1, Math.round(w * s)),
     height: Math.max(1, Math.round((h - TOP_BAR - BOTTOM_BAR - STATUS_BAR) * s))
   });
+  startMpvInstance();
+}
 
-  mpv = new MpvController();
+/** 把配置里的渲染器字段归一化成启动参数；mode 用于自动回退（safe / direct3d）。 */
+function buildStartupOptions(mode) {
+  const settingsNow = config.get();
+  const ext = settingsNow.external || {};
+  // 兼容旧配置里的 vo=d3d11（当前 mpv 的实际驱动名是 direct3d）；
+  // 配置文件被手动改坏时也退回默认值，避免用非法 --vo/--gpu-* 启动导致没有画面。
+  const normalizeVo = v => (String(v || '') === 'd3d11' ? 'direct3d' : String(v || ''));
+  let vo, gpuApi = 'auto', gpuContext = 'auto', extraArgs = [];
+  if (mode === 'safe') {
+    // 回退方案一：gpu-next 自动选后端（Windows 上即 D3D11，兼容 Microsoft Basic Render Driver）。
+    vo = 'gpu-next';
+  } else if (mode === 'direct3d') {
+    // 回退方案二：Direct3D 9，兼容极老的显卡/远程桌面环境。
+    vo = 'direct3d';
+  } else {
+    const wantedVo = normalizeVo(ext.vo || (settingsNow.video && settingsNow.video.vo) || 'gpu-next');
+    vo = ['gpu-next', 'gpu', 'direct3d'].includes(wantedVo) ? wantedVo : 'gpu-next';
+    gpuApi = EXTERNAL_GPU_API_VALUES.includes(ext.gpuApi) ? ext.gpuApi : 'auto';
+    gpuContext = EXTERNAL_GPU_CONTEXT_VALUES.includes(ext.gpuContext) ? ext.gpuContext : 'auto';
+    if (!EXTERNAL_GPU_PAIRS.has(`${gpuApi}|${gpuContext}`)) { gpuApi = 'auto'; gpuContext = 'auto'; }
+    extraArgs = parseExtraArgs(settingsNow.advanced && settingsNow.advanced.extraArgs);
+  }
+  const args = [`--vo=${vo}`];
+  if (gpuApi !== 'auto') args.push(`--gpu-api=${gpuApi}`);
+  if (gpuContext !== 'auto') args.push(`--gpu-context=${gpuContext}`);
+  args.push(...extraArgs);
+  return { mode, vo, gpuApi, gpuContext, args };
+}
+
+/** 启动（或重启）mpv 进程。VideoContainer 只创建一次，重启时复用同一个原生父窗口。 */
+function startMpvInstance() {
+  const exe = platformMpv();
+  if (!fs.existsSync(exe)) return;
+  const startup = buildStartupOptions(mpvRendererMode);
+  mpvActiveStartup = startup;
+  mpvEverReady = false;
+  lastMpvStartAt = Date.now();
+  const controller = new MpvController();
+  mpv = controller;
   autoNextPaths = new Set();
   autoNextTriggered = false;
   autoNextPending = false;
   autoNextToken++;
   managedFilterState = { gen: 0, vfLabels: [], afLabels: [], vfKey: '', afKey: '' };
   filterApplyQueue = Promise.resolve();
-  bindMpvEvents();
-  // vo / gpu-api / gpu-context 属于启动期选项（运行中切换容易重建视频窗口失败），
-  // 由启动参数传入；其余设置由 applySettingsToMpv 实时应用。
-  const settingsNow = config.get();
-  const ext = settingsNow.external || {};
-  // 兼容旧配置里的 vo=d3d11（当前 mpv 的实际驱动名是 direct3d）；
-  // 配置文件被手动改坏时也退回默认值，避免用非法 --vo/--gpu-* 启动导致没有画面。
-  const normalizeVo = v => (String(v || '') === 'd3d11' ? 'direct3d' : String(v || ''));
-  const wantedVo = normalizeVo(ext.vo || settingsNow.video.vo || 'gpu-next');
-  const vo = ['gpu-next', 'gpu', 'direct3d'].includes(wantedVo) ? wantedVo : 'gpu-next';
-  let gpuApi = EXTERNAL_GPU_API_VALUES.includes(ext.gpuApi) ? ext.gpuApi : 'auto';
-  let gpuContext = EXTERNAL_GPU_CONTEXT_VALUES.includes(ext.gpuContext) ? ext.gpuContext : 'auto';
-  if (!EXTERNAL_GPU_PAIRS.has(`${gpuApi}|${gpuContext}`)) { gpuApi = 'auto'; gpuContext = 'auto'; }
-  const startupArgs = [`--vo=${vo}`];
-  if (gpuApi !== 'auto') startupArgs.push(`--gpu-api=${gpuApi}`);
-  if (gpuContext !== 'auto') startupArgs.push(`--gpu-context=${gpuContext}`);
-  startupArgs.push(...parseExtraArgs(config.get('advanced').extraArgs));
-  mpv.start({
+  appliedSnapshot = null;
+  bindMpvEvents(controller);
+  controller.start({
     mpvExe: exe,
     mpvDir: path.dirname(exe),
     wid: videoContainer.getWidArg(),
     configDir: config.getMpvConfigDir(),
     watchLaterDir: path.join(config.getMpvConfigDir(), 'watch_later'),
     screenshotDir: config.getScreenshotDir(),
-    extraArgs: startupArgs
+    extraArgs: startup.args
   });
+}
+
+/** 供设置页与验收脚本读取的渲染器状态。 */
+function getRenderStatus() {
+  const configured = buildStartupOptions('configured');
+  return {
+    ready: !!(mpv && mpv.ready),
+    pid: mpv && mpv.proc ? mpv.proc.pid : null,
+    mode: mpvRendererMode,
+    fallback: mpvRendererMode !== 'configured',
+    configured: { vo: configured.vo, gpuApi: configured.gpuApi, gpuContext: configured.gpuContext },
+    active: mpvActiveStartup
+      ? { vo: mpvActiveStartup.vo, gpuApi: mpvActiveStartup.gpuApi, gpuContext: mpvActiveStartup.gpuContext }
+      : null,
+    retries: mpvRetryCount
+  };
+}
+
+/** 记录当前播放位置与暂停状态，供 mpv 意外退出/切换渲染器后恢复。 */
+function capturePlaybackSnapshot() {
+  if (!currentFile) return pendingRestore;
+  return {
+    file: currentFile,
+    pos: typeof lastPlaybackPos === 'number' && Number.isFinite(lastPlaybackPos) ? lastPlaybackPos : 0,
+    paused: !!lastPlaybackPaused
+  };
+}
+
+/** 串行重启 mpv：先正常结束旧进程（不写续播记录），再按指定渲染模式启动并恢复播放。 */
+function queueMpvRestart(snapshot, mode) {
+  if (mpvRestartTimer) { clearTimeout(mpvRestartTimer); mpvRestartTimer = null; }
+  mpvRetryCount = 0;
+  mpvRestartQueue = mpvRestartQueue.then(async () => {
+    if (quitting) return;
+    if (snapshot && snapshot.file && currentFile && sameSourcePath(snapshot.file, currentFile)) {
+      pendingRestore = snapshot;
+    }
+    mpvRendererMode = mode || 'configured';
+    const old = mpv;
+    if (old && old.proc && old.proc.exitCode === null) {
+      try { await old.quit(false); } catch (e) { /* 忽略退出超时 */ }
+    }
+    if (quitting) return;
+    startMpvInstance();
+  }).catch(() => {});
+  return mpvRestartQueue;
+}
+
+/** 渲染器启动项修改后立即重启播放内核（保留当前文件与播放位置）。 */
+function restartMpvForNewSettings(showToast) {
+  if (!videoContainer) return Promise.resolve();
+  pendingRestartToast = !!showToast;
+  return queueMpvRestart(capturePlaybackSnapshot(), 'configured');
+}
+
+/** mpv 意外退出：启动/渲染器失败自动降级；播放中崩溃则自动重启并恢复播放。 */
+function handleUnexpectedMpvExit(controller) {
+  if (quitting || controller !== mpv || !isAlive(mainWindow)) return;
+  notifyUI('mpv-exited', null);
+  const snapshot = capturePlaybackSnapshot();
+  const quickFailure = !mpvEverReady || (Date.now() - lastMpvStartAt < 6000 && !currentFile);
+  const scheduleStart = (delay) => {
+    if (mpvRestartTimer) return;
+    mpvRestartTimer = setTimeout(() => {
+      mpvRestartTimer = null;
+      if (quitting || controller !== mpv) return;
+      // 等待自动重启期间用户若已停止播放或切到别的文件，不要恢复旧快照。
+      pendingRestore = (snapshot && snapshot.file && currentFile && sameSourcePath(snapshot.file, currentFile))
+        ? snapshot : null;
+      startMpvInstance();
+    }, delay);
+  };
+  if (quickFailure && mpvRendererMode === 'configured') {
+    const from = mpvActiveStartup || buildStartupOptions('configured');
+    mpvRendererMode = 'safe';
+    mpvRetryCount = 0;
+    pendingRestartToast = false;
+    const to = buildStartupOptions('safe');
+    notifyUI('renderer-fallback', {
+      from: { vo: from.vo, gpuApi: from.gpuApi, gpuContext: from.gpuContext },
+      to: { vo: to.vo, gpuApi: to.gpuApi, gpuContext: to.gpuContext }
+    });
+    notifyUI('toast', { text: `所选渲染器在此设备不可用，已自动回退为兼容模式（${to.vo} / 自动）`, ms: 4200 });
+    scheduleStart(180);
+    return;
+  }
+  if (quickFailure && mpvRendererMode === 'safe') {
+    mpvRendererMode = 'direct3d';
+    mpvRetryCount = 0;
+    pendingRestartToast = false;
+    notifyUI('renderer-fallback', {
+      from: { vo: 'gpu-next', gpuApi: 'auto', gpuContext: 'auto' },
+      to: { vo: 'direct3d', gpuApi: 'auto', gpuContext: 'auto' }
+    });
+    notifyUI('toast', { text: '兼容模式 GPU 初始化失败，已切换为 Direct3D 兼容渲染', ms: 4200 });
+    scheduleStart(180);
+    return;
+  }
+  mpvRetryCount++;
+  if (mpvRetryCount <= 2) {
+    scheduleStart(400 * mpvRetryCount);
+    return;
+  }
+  notifyUI('toast', { text: '播放内核异常退出且自动重启失败，请检查「扩展」页渲染器设置或 mpv.conf', ms: 5200 });
 }
 
 function notifyContextMenu(pos) {
@@ -503,6 +670,16 @@ function notifyContextMenu(pos) {
   if (now - lastContextMenuAt < 250) return;
   lastContextMenuAt = now;
   notifyUI('context-menu', pos);
+}
+
+/** 比较两个媒体来源（本地路径按绝对路径归一化，URL 原样比较）。 */
+function sameSourcePath(a, b) {
+  if (!a || !b) return false;
+  try {
+    const sa = String(a), sb = String(b);
+    if (URL_RE.test(sa) || URL_RE.test(sb)) return sa === sb;
+    return path.resolve(sa) === path.resolve(sb);
+  } catch (e) { return String(a) === String(b); }
 }
 
 function parseExtraArgs(text) {
@@ -517,7 +694,7 @@ function parseHeaderFields(text) {
     .filter(s => s && !/^#/.test(s) && /^[^:\s]+:\s*\S/.test(s));
 }
 
-function bindMpvEvents() {
+function bindMpvEvents(controller) {
   const watched = [
     'time-pos', 'duration', 'pause', 'volume', 'mute', 'media-title', 'playlist',
     'eof-reached', 'playlist-pos', 'fullscreen', 'speed', 'track-list', 'metadata', 'playback-time',
@@ -528,10 +705,17 @@ function bindMpvEvents() {
     // 章节、A-B 循环、缓冲进度与帧率：供右键菜单、进度条与状态栏展示。
     'chapters', 'chapter', 'ab-loop-a', 'ab-loop-b', 'demuxer-cache-time', 'container-fps'
   ];
-  mpv.on('ready', () => {
+  controller.on('ready', () => {
+    if (controller !== mpv) return;
+    mpvEverReady = true;
+    // 稳定运行 8 秒后清零重试计数，避免长时间运行后偶发崩溃很快耗尽重试次数。
+    setTimeout(() => { if (controller === mpv && controller.ready) mpvRetryCount = 0; }, 8000);
     for (const prop of watched) {
-      mpv.observe(prop, value => {
+      controller.observe(prop, value => {
+        if (controller !== mpv) return;
         notifyUI('property', { name: prop, value });
+        if (prop === 'time-pos' && typeof value === 'number' && Number.isFinite(value)) lastPlaybackPos = value;
+        else if (prop === 'pause') lastPlaybackPaused = !!value;
         // eof-reached 是 mpv 在 keep-open 下最可靠的「自然播完」信号；
         // 个别机器上 end-file 可能以 error 结束（例如无音频设备），因此两路都触发并去重。
         if (prop === 'eof-reached') {
@@ -542,70 +726,119 @@ function bindMpvEvents() {
     }
     // 播放区右键：走 mpv 自己的输入链路（mpcq_bridge.lua 的 forced MBTN_RIGHT binding）。
     // Electron 进程收不到 mpv 视频窗口的真实鼠标消息，属性观察是唯一可靠的通道。
-    mpv.observe('user-data/mpcq/ctxmenu', value => {
+    controller.observe('user-data/mpcq/ctxmenu', value => {
+      if (controller !== mpv) return;
       if (value === undefined || value === null || value === '') return;
       const pos = cursorScreenPos() || undefined;
       notifyContextMenu(pos);
     });
     // 播放区滚轮由桥接脚本经 mpv 原生输入处理，属性仅用于验收诊断。
-    mpv.observe('user-data/mpcq/wheel', value => {
+    controller.observe('user-data/mpcq/wheel', value => {
+      if (controller !== mpv) return;
       if (value !== undefined && value !== null && value !== '') lastWheelAction = String(value);
     });
     // mpv 自行全屏（旧 input.conf 的 f 绑定）会脱离 --wid 变成覆盖整个屏幕的顶层窗口，
     // 此时 Electron 的 UI 与容器布局全部失效。强制拉回窗口模式，全屏统一由 Electron 管。
-    mpv.observe('fullscreen', value => {
+    controller.observe('fullscreen', value => {
+      if (controller !== mpv) return;
       if (value === true) {
-        mpv.setProperty('fullscreen', false).catch(() => {});
+        controller.setProperty('fullscreen', false).catch(() => {});
         notifyUI('mpv-fullscreen-blocked', null);
       }
     });
     applySettingsToMpv(null, true);
     // mpv 的视频输出子窗口在 ready 之后才创建，此时再挂接拖放/右键。
     setTimeout(() => { if (videoContainer) videoContainer.attachChildren(); }, 300);
-    if (initialFiles.length) { const pending = initialFiles; initialFiles = []; openFiles(pending); }
+    if (pendingRestartToast && mpvRendererMode === 'configured') {
+      pendingRestartToast = false;
+      notifyUI('toast', { text: '新的渲染器设置已生效', ms: 1800 });
+    }
+    const restore = pendingRestore;
+    pendingRestore = null;
+    if (restore && restore.file) {
+      // 渲染器切换/异常重启后恢复上次文件与进度，不主动写回 watch_later（避免打乱续播点）。
+      setTimeout(() => {
+        if (controller !== mpv || quitting) return;
+        pendingSeekAfterLoad = restore;
+        try { openFiles([restore.file]); } catch (e) { /* 恢复打开失败时保持就绪空状态 */ }
+      }, 120);
+    } else if (initialFiles.length) {
+      const pending = initialFiles; initialFiles = [];
+      openFiles(pending);
+    }
   });
-  mpv.on('file-loaded', () => {
+  controller.on('file-loaded', () => {
+    if (controller !== mpv) return;
     autoNextToken++;
     autoNextTriggered = false;
+    lastPlaybackPos = 0;
+    lastPlaybackPaused = false;
     if (videoContainer) videoContainer.attachChildren();
-    mpv.getProperty('path').then(p => {
+    controller.getProperty('path').then(p => {
+      if (controller !== mpv) return;
       currentFile = p || '';
       stoppedByUser = false;
       // 网络存储（WebDAV 本机代理 / SMB UNC）的临时地址不写入最近播放，避免重启后失效或泄露路径。
       if (currentFile && !nas.isNasUrl(currentFile)) config.addRecentFile(currentFile);
       notifyUI('file-loaded', { path: currentFile });
       updateTitle();
+      // 同时拖入的媒体 + 字幕/弹幕：媒体真正加载后再挂载，否则会被忽略或因文件未加载而失败。
+      if (pendingAttach && (!pendingAttach.path || sameSourcePath(pendingAttach.path, currentFile))) {
+        const pending = pendingAttach;
+        pendingAttach = null;
+        if (pending.subtitles.length) addSubtitles(pending.subtitles);
+        if (pending.xmls.length) loadDanmakuFile(pending.xmls[0]);
+      }
+      // 渲染器重启后的恢复：先暂停，再精确跳到上次位置，最后还原原来的暂停/播放状态。
+      const restore = pendingSeekAfterLoad;
+      pendingSeekAfterLoad = null;
+      if (restore && restore.file && sameSourcePath(restore.file, currentFile) &&
+          (restore.pos > 0.05 || restore.paused)) {
+        suppressResumeRewind = restore.pos > 0.2;
+        setTimeout(async () => {
+          if (controller !== mpv || !controller.ready) return;
+          try {
+            await controller.setProperty('pause', true);
+            if (restore.pos > 0.2) await controller.command('seek', restore.pos, 'absolute', 'exact');
+            if (!restore.paused) await controller.setProperty('pause', false);
+          } catch (e) { /* 恢复失败时保留从头播放 */ }
+        }, 140);
+      }
       // 兜底：若 mpv 仍按片尾位置续播（例如退出时又写回了记录），
       // 回到开头后必须解除暂停，否则表现为「回到开头但不会自动播放」。
       const loadedPath = currentFile;
       setTimeout(() => {
-        if (!mpv || !mpv.ready) return;
+        if (controller !== mpv || !controller.ready) return;
+        if (suppressResumeRewind) { suppressResumeRewind = false; return; }
         Promise.all([
-          mpv.getProperty('path'), mpv.getProperty('duration'),
-          mpv.getProperty('time-pos'), mpv.getProperty('eof-reached')
+          controller.getProperty('path'), controller.getProperty('duration'),
+          controller.getProperty('time-pos'), controller.getProperty('eof-reached')
         ]).then(([cur, dur, pos, eof]) => {
-          if (cur !== loadedPath) return;
+          if (controller !== mpv || cur !== loadedPath) return;
           if (typeof dur !== 'number' || dur <= 1 || typeof pos !== 'number') return;
           if (!eof && pos < dur - 0.35) return;
-          mpv.rewindAfterEof();
+          controller.rewindAfterEof();
         }).catch(() => {});
       }, 300);
-    });
+    }).catch(() => {});
   });
-  mpv.on('file-ended', data => {
+  controller.on('file-ended', data => {
+    if (controller !== mpv) return;
     notifyUI('file-ended', data);
     if (data && data.reason === 'eof') scheduleAutoNext();
   });
   // playlist 事件只带事件本身，重新读取列表后把完整内容交给渲染层，避免界面拿到 null 或旧数据。
-  mpv.on('playlist', () => {
-    mpv.getProperty('playlist').then(pl => notifyUI('playlist-changed', Array.isArray(pl) ? pl : []));
+  controller.on('playlist', () => {
+    if (controller !== mpv) return;
+    controller.getProperty('playlist').then(pl => notifyUI('playlist-changed', Array.isArray(pl) ? pl : []));
   });
-  mpv.on('log', text => { if (isDev) console.log('[mpv]', text); });
-  mpv.on('process-error', err => dialog.showErrorBox('mpv 启动失败', err.message));
-  mpv.on('exit', ({ expected }) => {
-    if (!expected) notifyUI('mpv-exited', null);
+  controller.on('log', text => { if (isDev) console.log('[mpv]', text); });
+  controller.on('process-error', err => { if (controller === mpv) dialog.showErrorBox('mpv 启动失败', err.message); });
+  controller.on('exit', ({ expected }) => {
+    if (controller !== mpv) return;
+    if (!expected) handleUnexpectedMpvExit(controller);
   });
-  mpv.on('ipc-error', err => { if (isDev) console.error('[ipc]', err); });
+  controller.on('ipc-error', err => { if (isDev) console.error('[ipc]', err); });
 }
 
 function updateTitle() {
@@ -1001,6 +1234,13 @@ function handleVideoDoubleClick() {
   if (!mpv || !mpv.ready) return;
   mpv.getProperty('path').then(p => {
     if (p && String(p).trim()) {
+      if (mpv.eofReached) {
+        // 停在片尾时双击：回到开头重新播放，而不是在 EOF 处空转暂停。
+        lastDoubleClickAction = 'replay';
+        stoppedByUser = false;
+        mpv.rewindAfterEof();
+        return;
+      }
       lastDoubleClickAction = 'pause';
       stoppedByUser = false;
       mpv.command('cycle', 'pause').catch(() => {});
@@ -1089,6 +1329,8 @@ function openFiles(files) {
     if (xmls.length) loadDanmakuFile(xmls[0]);
     return;
   }
+  // 同时带入字幕/弹幕时，等新列表的首个文件加载完成后再挂载。
+  pendingAttach = (subtitles.length || xmls.length) ? { path: media[0], subtitles, xmls } : null;
   // 打开新列表：清空上一轮的自动连播链记录。
   autoNextPaths = new Set();
   autoNextTriggered = false;
@@ -1278,6 +1520,12 @@ async function clearPlayback() {
   autoNextPaths = new Set();
   autoNextTriggered = false;
   autoNextToken++;
+  pendingAttach = null;
+  pendingRestore = null;
+  pendingSeekAfterLoad = null;
+  lastPlaybackPos = 0;
+  lastPlaybackPaused = false;
+  suppressResumeRewind = false;
   if (mpv && mpv.ready && config.get('playback').rememberPos) {
     try { await mpv.savePosition(); } catch (e) { /* 无文件时忽略 */ }
   }
@@ -1368,8 +1616,15 @@ function registerIpc() {
     applySettingsToMpv(prev === undefined ? appliedSnapshot : prev);
     layoutVideo();
   };
+  const rendererFieldsChanged = (oldS, newS) => {
+    const oldExt = (oldS && oldS.external) || {};
+    const newExt = (newS && newS.external) || {};
+    return ['vo', 'gpuApi', 'gpuContext'].some(k => String(oldExt[k] || '') !== String(newExt[k] || ''))
+      || String((oldS && oldS.video && oldS.video.vo) || '') !== String((newS && newS.video && newS.video.vo) || '');
+  };
   ipcMain.handle('app:set-settings', async (_e, patch) => {
-    const current = config.get();
+    // config.get() 返回内部对象引用，config.save() 会原地合并；先深拷贝，避免保存后无法比较变更前状态。
+    const current = JSON.parse(JSON.stringify(config.get()));
     const prev = appliedSnapshot ? JSON.parse(JSON.stringify(appliedSnapshot)) : null;
     // 先在合并后的副本上校验外部滤镜/解码器/渲染器，校验不通过直接拒绝保存，不污染已保存配置和正在运行的 mpv。
     const candidate = mergeSettings(current, patch || {});
@@ -1380,18 +1635,30 @@ function registerIpc() {
     const saved = config.save(candidate);
     applySaved(prev);
     notifyUI('settings-changed', saved);
-    const oldExt = current.external || {};
-    const newExt = saved.external || {};
-    const rendererChanged = ['vo', 'gpuApi', 'gpuContext'].some(k => String(oldExt[k] || '') !== String(newExt[k] || ''))
-      || String((current.video && current.video.vo) || '') !== String((saved.video && saved.video.vo) || '');
-    if (rendererChanged) notifyUI('toast', { text: '外部渲染器设置已保存，重启播放器后生效', ms: 3000 });
+    if (rendererFieldsChanged(current, saved)) {
+      // 渲染器属于启动期参数：保存后立即热重启 mpv 内核，保留当前文件和播放点，无需重启整个应用。
+      // 如果新配置在本机不可用，主进程的意外退出处理会自动回退并提示。
+      notifyUI('toast', { text: '正在重启播放内核以应用渲染器设置…', ms: 1600 });
+      restartMpvForNewSettings(true);
+    }
     return saved;
   });
   ipcMain.handle('app:reset-settings', () => {
+    const current = JSON.parse(JSON.stringify(config.get()));
     const saved = config.reset();
     applySaved();
     notifyUI('settings-changed', saved);
+    if (rendererFieldsChanged(current, saved) || mpvRendererMode !== 'configured') {
+      notifyUI('toast', { text: '正在重启播放内核以应用默认渲染器…', ms: 1600 });
+      restartMpvForNewSettings(true);
+    }
     return saved;
+  });
+  ipcMain.handle('app:render-status', () => getRenderStatus());
+  ipcMain.handle('app:restart-mpv', async () => {
+    notifyUI('toast', { text: '正在重新应用渲染器设置…', ms: 1600 });
+    await restartMpvForNewSettings(true);
+    return getRenderStatus();
   });
   ipcMain.handle('app:get-mpv-conf', () => config.readMpvConf());
   ipcMain.handle('app:set-mpv-conf', (_e, text) => { config.writeMpvConf(text); return true; });
@@ -1558,6 +1825,9 @@ function registerIpc() {
     mainFullscreen: mainWindow ? mainWindow.isFullScreen() : null,
     stoppedByUser,
     eofReached: mpv ? mpv.eofReached : null,
+    renderer: getRenderStatus(),
+    lastPlaybackPos,
+    lastPlaybackPaused,
     videoRect,
     videoVisible: videoContainer ? videoContainer.isVisible() : null,
     mainAlwaysOnTop: isAlive(mainWindow) ? mainWindow.isAlwaysOnTop() : null,
@@ -1592,6 +1862,13 @@ function registerIpc() {
     if (!target) return false;
     if (!fs.existsSync(target) && !URL_RE.test(target)) return false;
     openFiles([target]);
+    return true;
+  });
+  // 重播当前（最近一次加载的）文件：用于 keep-open=no 播完后按播放键从头开始。
+  ipcMain.handle('app:replay-current', () => {
+    if (!currentFile) return false;
+    if (!URL_RE.test(currentFile) && !fs.existsSync(currentFile)) return false;
+    openFiles([currentFile]);
     return true;
   });
   ipcMain.handle('app:settings-open', (_e, section) => openSettingsWindow(section));
@@ -1790,10 +2067,9 @@ app.on('window-all-closed', () => { app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 // 退出前先让 mpv 把播放位置写进 watch_later，再真正退出应用。
 // 用 app.exit() 收尾避免再次触发 before-quit 形成循环。
-let quitting = false;
 app.on('before-quit', event => {
   if (quitting) return;
-  const remember = config ? config.get('playback').rememberPos !== false : true;
+  const remember = !skipQuitSave && (config ? config.get('playback').rememberPos !== false : true);
   if (!mpv || !mpv.proc || mpv.proc.exitCode !== null || !mpv.connected) {
     if (videoContainer) videoContainer.destroy();
     nas.closeProxy();

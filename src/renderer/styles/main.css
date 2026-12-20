@@ -377,7 +377,7 @@ body.settings-host .osd-toast { position: fixed; z-index: 200; bottom: 24px; lef
 body.side-panel-open #video-area { margin-right: 330px; }
 
 #playlist-panel, #track-menu, #about-overlay, #shortcuts-panel, #mediainfo-panel {
-  position: absolute; right: 0; top: var(--titlebar-h);
+  position: absolute; left: auto; right: 0; top: var(--titlebar-h);
   bottom: calc(var(--controlbar-h) + var(--statusbar-h));
   width: 330px; z-index: 30;
   background: rgba(20,20,27,.985); border: 1px solid var(--border); border-right: 0;
@@ -429,6 +429,12 @@ body.main-host #settings-overlay { display: none !important; }
 .update-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .update-actions .mini-btn { text-decoration: none; display: inline-flex; align-items: center; }
 .update-note { margin-top: 10px; color: var(--fg-faint); font-size: 11px; line-height: 1.6; }
+.renderer-status { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; font-size: 12px; }
+.renderer-status-row { display: flex; gap: 12px; align-items: baseline; }
+.renderer-status-label { flex: 0 0 78px; color: var(--fg-dim); }
+.renderer-status-value { color: var(--fg); line-height: 1.5; word-break: break-word; }
+.renderer-status-actions { margin-top: 8px; }
+.renderer-warning { margin-top: 8px; padding: 8px 10px; border: 1px solid rgba(255, 190, 92, .35); border-radius: 6px; background: rgba(255, 190, 92, .08); color: var(--fg-dim); line-height: 1.6; }
 .update-banner {
   position: absolute; top: 12px; right: 16px; z-index: 40;
   display: flex; align-items: center; gap: 10px;

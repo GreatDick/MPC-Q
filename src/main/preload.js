@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('mpcq', {
   toggleScript: (file) => ipcRenderer.invoke('app:toggle-script', file),
   openPath: (target) => ipcRenderer.invoke('app:open-path', target),
   reloadConfig: () => ipcRenderer.invoke('app:reload-config'),
+  restartMpv: () => ipcRenderer.invoke('app:restart-mpv'),
+  renderStatus: () => ipcRenderer.invoke('app:render-status'),
 
   // 文件
   openFileDialog: () => ipcRenderer.invoke('app:open-file-dialog'),
@@ -53,6 +55,7 @@ contextBridge.exposeInMainWorld('mpcq', {
   onUpdateEvent: (cb) => ipcRenderer.on('update-event', (_e, type, data) => cb(type, data)),
   getRecentFiles: () => ipcRenderer.invoke('app:get-recent-files'),
   replayRecent: (index) => ipcRenderer.invoke('app:replay-recent', index),
+  replayCurrent: () => ipcRenderer.invoke('app:replay-current'),
 
   // 播放区右键菜单与原生布局对齐
   showContextMenu: (spec) => ipcRenderer.invoke('app:show-context-menu', spec),

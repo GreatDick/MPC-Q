@@ -140,8 +140,10 @@ async function targetOf(predicate, timeout = 12000) {
     const zhMenu = await ev(wsM, 220, `JSON.stringify(window.__mpcq.contextMenu.build({x:1,y:1}).map(i=>i.label))`);
     const zhLabels = JSON.parse(zhMenu).filter(Boolean);
     check('右键菜单只有一个设置入口',
-      zhLabels.filter(x => x.includes('设置')).length === 1 && !zhLabels.some(x => x.includes('插件与 mpv 配置')),
-      JSON.stringify(zhLabels.filter(x => x.includes('设置') || x.includes('插件'))));
+      zhLabels.filter(x => x.startsWith('偏好设置')).length === 1 &&
+      zhLabels.filter(x => x.includes('重新载入快捷键')).length === 1 &&
+      !zhLabels.some(x => x.includes('插件与 mpv 配置')),
+      JSON.stringify(zhLabels.filter(x => x.includes('设置') || x.includes('重新载入') || x.includes('插件'))));
 
     // 4. Tab 绑定 mpv stats
     const inputConf = await ev(wsM, 230, `window.mpcq.getInputConf()`);

@@ -358,7 +358,7 @@ class MpvController extends EventEmitter {
   getMetadata() { return this.getProperty('media-title'); }
   getConfig() { return this.getProperty('config-dir'); }
 
-  /** 让 mpv 重新读取配置（修改 mpv.conf / input.conf 后调用）*/
+  /** 让 mpv 重新读取 input.conf（修改按键绑定后调用；mpv.conf 只能在启动时读取） */
   reloadConfig() { return this.command('load-input-conf').catch(() => {}); }
 
   /**

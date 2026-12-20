@@ -23,6 +23,9 @@ class PlayerController {
     this._sleepEndAt = 0;
     this._sleepInterval = null;
     this.showOsc = false;
+    // 与主进程 keep-open 语义一致：关闭自动连播，或开启「播放结束后保持画面」时，
+    // 播完应保留最后一帧，不能 350ms 后把原生视频窗口隐藏成待机画面。
+    this.keepFrameOnEnd = true;
     this.onStateChange = null;
     this.onPlaylistChange = null;
     this.onFileLoaded = null;
@@ -130,6 +133,7 @@ class PlayerController {
     this.state.showOsc = this.showOsc;
     this.state.alwaysOnTop = !!iface.alwaysOnTop;
     this.state.autoplayNext = !!playback.autoplayNext;
+    this.keepFrameOnEnd = !playback.autoplayNext || !!playback.keepOpen;
     const bar = document.getElementById('statusbar');
     if (bar) bar.style.display = iface.showStatusBar ? '' : 'none';
     const maxVol = Math.max(1, Number(playback.maxVolume) || 150);
@@ -199,6 +203,11 @@ class PlayerController {
         this._endTimer = setTimeout(() => {
           this._endTimer = null;
           if (!this.ended) return;
+          if (this.keepFrameOnEnd) {
+            // mpv keep-open 保留最后一帧：保持原生视频窗口可见，仅更新状态文字。
+            this.render();
+            return;
+          }
           this.mediaLoaded = false;
           this.audioOnly = false;
           this.el.centerHint.classList.remove('dim');
@@ -325,7 +334,10 @@ class PlayerController {
       this.el.mediaTitle.dataset.raw = title;
       this.el.mediaTitle.textContent = title;
     }
-    if (this.el.windowTitle.textContent !== title) this.el.windowTitle.textContent = title;
+    if (this.el.windowTitle.dataset.raw !== title) {
+      this.el.windowTitle.dataset.raw = title;
+      this.el.windowTitle.textContent = title;
+    }
 
     // 分辨率 / 帧率 / 章节
     const vp = s['video-params'] || {};
@@ -432,13 +444,20 @@ class PlayerController {
   }
 
   togglePause() {
-    if (!this.mediaLoaded && (this.state['core-idle'] || !this.state['media-title'])) {
-      if (this.ended && typeof this.state.duration === 'number' && this.state.duration > 0) {
-        // 播完后在延迟隐藏阶段：交给 mpv 自己从片尾重新开始。
-        this.ended = false;
-        this.api.mpv('seek', [0, 'absolute', 'exact']).then(() => this.api.mpv('set_property', ['pause', false]));
+    if (this.ended && typeof this.state.duration === 'number' && this.state.duration > 0) {
+      // 已播完时按播放：keep-open 仍在位就从片尾回到开头；如果文件已被 mpv 卸载
+      // （keep-open=no），重新打开当前文件，避免对 idle 状态 seek 导致按键毫无反应。
+      this.ended = false;
+      if (this.mediaLoaded) {
+        this.api.mpv('seek', [0, 'absolute', 'exact'])
+          .then(() => this.api.mpv('set_property', ['pause', false])).catch(() => {});
         return;
       }
+      const replay = this.api.replayCurrent ? this.api.replayCurrent() : Promise.resolve(false);
+      replay.then(ok => { if (!ok) this.openWhenIdle(); }).catch(() => this.openWhenIdle());
+      return;
+    }
+    if (!this.mediaLoaded && (this.state['core-idle'] || !this.state['media-title'])) {
       this.openWhenIdle();
       return;
     }
