@@ -3,6 +3,22 @@
 本文件记录 MPC-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.15.6 — Tab 信息面板配色改为启动参数强制覆盖（彻底避免残留旧配置仍全蓝）
+
+### 修复
+
+- **不再只依赖 `stats.conf` 文件迁移**：v1.15.4 / v1.15.5 依赖精确匹配旧默认文件来升级 `%APPDATA%\MPC-Q\mpv\script-opts\stats.conf`，一旦旧文件被修改/带 BOM/来自其他配置目录或迁移未命中，Tab 信息面板就会继续读取旧的蓝色配色。v1.15.6 起，在启动 mpv 时直接追加：
+  - `--osd-border-style=opaque-box`
+  - `--script-opts=stats-font_color=8AE0FF,...`（白色粗体标签 + 暖黄色数值 + 浅绿色图表 + 半透明深色底框）
+  mpv 命令行 `script-opts` 优先级高于 `stats.conf`，因此无论旧配置是否迁移成功，Tab 面板都会强制使用新配色。
+- **旧配色的文件迁移也更宽松**：忽略 UTF-8 BOM，并迁移任何 `font_color` 仍为旧默认蓝色（`FFDC78` / `FFF3D8`）的 `stats.conf`，即使注释或其它字段被改动过。
+- **启动参数可观测**：`getRenderStatus()` 返回实际 `startupArgs`，回归脚本会校验强制配色参数确实传入 mpv。
+
+### 验证
+
+- 隔离 APPDATA 写入残留蓝色 `stats.conf`（且故意使用不会被迁移的自定义蓝色）后启动真实应用并截图，确认 Tab 面板仍显示白色标签 + 暖黄色数值 + 深色底框，证明命令行强制覆盖生效。
+- `scripts/verify-ui-polish.js`：15/15 通过（新增校验 `startupArgs` 中包含强制配色参数）。
+
 ## v1.15.5 — 修正 Tab 信息面板数值颜色（修正误用 RGB 导致的浅蓝色）
 
 ### 修复

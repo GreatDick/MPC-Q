@@ -219,7 +219,11 @@ plot_bg_color=201A14
 plot_bg_border_color=3A4650
 `;
 
-/** 写入/升级默认配色；用户自行修改过 stats.conf 时不覆盖。 */
+// 启动 mpv 时也会通过命令行强制覆盖这些配色（命令行优先级高于 stats.conf），
+// 避免旧版本或用户遗留的旧默认 stats.conf 让面板继续显示成一片蓝色。
+const STATS_STYLE_CLI_OPTS = '--script-opts=stats-font_color=8AE0FF,stats-ass_b1={\\\\b1\\\\1c&HFFFFFF&},stats-ass_b0={\\\\b0\\\\1c&H8AE0FF&},stats-plot_color=B0FF8C,stats-plot_bg_color=201A14,stats-plot_bg_border_color=3A4650,stats-border_color=000000,stats-border_size=3,stats-alpha=10';
+
+/** 写入/升级默认配色；用户自行修改过 stats.conf 时尽量保留，但旧版默认蓝色配色必定迁移。 */
 function ensureStatsStyle(dir) {
   try {
     const optsDir = path.join(dir, 'script-opts');
@@ -229,8 +233,12 @@ function ensureStatsStyle(dir) {
       fs.writeFileSync(file, STATS_OPTS_CONTENT, 'utf8');
       return;
     }
-    const cur = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim();
-    if (cur === LEGACY_STATS_OPTS_CONTENT.trim() || cur === V154_STATS_OPTS_CONTENT.trim()) {
+    const raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    const cur = raw.replace(/\r\n/g, '\n').trim();
+    if (cur === STATS_OPTS_CONTENT.trim()) return;
+    const isLegacyDefault = cur === LEGACY_STATS_OPTS_CONTENT.trim() || cur === V154_STATS_OPTS_CONTENT.trim();
+    const hasOldBlue = /^\s*font_color\s*=\s*(FFDC78|FFF3D8)\s*$/im.test(cur);
+    if (isLegacyDefault || hasOldBlue) {
       fs.writeFileSync(file, STATS_OPTS_CONTENT, 'utf8');
     }
   } catch (e) { /* 只读配置目录时跳过 */ }
@@ -534,6 +542,6 @@ function mergeSettings(base, patch) {
 }
 
 module.exports = {
-  ConfigManager, DEFAULT_SETTINGS, DEFAULT_MPV_CONF, DEFAULT_INPUT_CONF, mergeSettings,
+  ConfigManager, DEFAULT_SETTINGS, DEFAULT_MPV_CONF, DEFAULT_INPUT_CONF, mergeSettings, STATS_STYLE_CLI_OPTS,
   DATA_DIR, MPV_CONFIG_DIR, DEFAULT_SCREENSHOT_DIR
 };

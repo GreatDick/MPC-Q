@@ -161,6 +161,12 @@ async function targetOf(predicate, timeout = 12000) {
     try { statsConf = fs.readFileSync(statsConfPath, 'utf8'); } catch (e) { statsConf = ''; }
     let mpvConf = '';
     try { mpvConf = fs.readFileSync(mpvConfPath, 'utf8'); } catch (e) { mpvConf = ''; }
+    const statsArgs = await jev(wsM, 232, `(async()=>JSON.stringify((await window.mpcq.renderStatus()).startupArgs || []))()`);
+    const hasForcedStatsStyle = Array.isArray(statsArgs) &&
+      statsArgs.includes('--osd-border-style=opaque-box') &&
+      statsArgs.some(a => /^--script-opts=.*stats-font_color=8AE0FF/.test(a) &&
+        a.includes('stats-ass_b1={\\\\b1\\\\1c&HFFFFFF&}') &&
+        a.includes('stats-ass_b0={\\\\b0\\\\1c&H8AE0FF&}'));
     check('Tab 信息面板区分标签/数值颜色并启用深色底框',
       /font_color\s*=\s*8AE0FF/i.test(statsConf) &&
       /ass_b1\s*=\s*\{\\b1\\1c&HFFFFFF&\}/i.test(statsConf) &&
@@ -168,8 +174,9 @@ async function targetOf(predicate, timeout = 12000) {
       /plot_color\s*=\s*B0FF8C/i.test(statsConf) &&
       /border_color\s*=\s*000000/i.test(statsConf) &&
       !/font_color\s*=\s*(FFDC78|FFF3D8|FFFFFF)/i.test(statsConf) &&
-      /^\s*osd-border-style\s*=\s*opaque-box\b/im.test(mpvConf),
-      statsConf.replace(/\s+/g, ' ').trim().slice(0, 180) + ' | mpv=' + mpvConf.replace(/\s+/g, ' ').trim().slice(-120));
+      /^\s*osd-border-style\s*=\s*opaque-box\b/im.test(mpvConf) &&
+      hasForcedStatsStyle,
+      statsConf.replace(/\s+/g, ' ').trim().slice(0, 180) + ' | forced=' + hasForcedStatsStyle);
 
     // 5. 语言真实切换：回“常规”页，点语言下拉选 English
     await cdpClickSelector(wsS, 240, '#settings-nav .nav-item[data-section="general"]');

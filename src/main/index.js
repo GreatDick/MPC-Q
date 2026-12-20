@@ -5,7 +5,7 @@ const { spawn, execFileSync, spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { MpvController, SUPPORTED_MEDIA, URL_RE, normalizeMediaSource } = require('./mpv-controller');
-const { ConfigManager, DATA_DIR, mergeSettings } = require('./config');
+const { ConfigManager, DATA_DIR, mergeSettings, STATS_STYLE_CLI_OPTS } = require('./config');
 const { VideoContainer, cursorScreenPos } = require('./win32');
 const updater = require('./updater');
 const nas = require('./nas');
@@ -603,6 +603,9 @@ function buildStartupOptions(mode) {
   if (gpuApi !== 'auto') args.push(`--gpu-api=${gpuApi}`);
   if (gpuContext !== 'auto') args.push(`--gpu-context=${gpuContext}`);
   args.push(...extraArgs);
+  // 强制 Tab 信息面板使用白色粗体标签 + 暖黄色数值 + 深色底框。
+  // 命令行的 script-opts 优先级高于 stats.conf，因此即使旧版/自定义 stats.conf 残留也不会退回一片蓝色。
+  args.push('--osd-border-style=opaque-box', STATS_STYLE_CLI_OPTS);
   if (amdOn) {
     // 仅在启用 AFMF 时记录 mpv 警告/错误日志，用于把 amf_frc 初始化失败的真实原因展示给用户。
     args.push(`--log-file=${amdFrcLogPath()}`, '--msg-level=all=warn');
@@ -682,6 +685,7 @@ function getRenderStatus() {
     active: mpvActiveStartup
       ? { vo: mpvActiveStartup.vo, gpuApi: mpvActiveStartup.gpuApi, gpuContext: mpvActiveStartup.gpuContext }
       : null,
+    startupArgs: mpvActiveStartup && Array.isArray(mpvActiveStartup.args) ? mpvActiveStartup.args : [],
     retries: mpvRetryCount,
     amdFrc: {
       enabled: amdCfg.enabled,
