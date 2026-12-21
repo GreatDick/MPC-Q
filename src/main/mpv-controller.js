@@ -104,6 +104,7 @@ class MpvController extends EventEmitter {
     if (this.proc) return;
     this._closing = false;
     this.mpvExe = options.mpvExe;
+    this.configDir = options.configDir || '';
     // 自定义配置目录时这些子目录可能还不存在，先确保创建，避免 mpv 写续播记录/截图失败。
     for (const dir of [options.configDir, options.watchLaterDir, options.screenshotDir]) {
       if (!dir) continue;
@@ -372,8 +373,13 @@ class MpvController extends EventEmitter {
   getMetadata() { return this.getProperty('media-title'); }
   getConfig() { return this.getProperty('config-dir'); }
 
-  /** 让 mpv 重新读取 input.conf（修改按键绑定后调用；mpv.conf 只能在启动时读取） */
-  reloadConfig() { return this.command('load-input-conf').catch(() => {}); }
+  /** 让 mpv 重新读取 input.conf（修改按键绑定后调用；mpv.conf 只能在启动时读取）。
+   *  mpv 0.42 的 load-input-conf 必须带明确文件路径，无参数调用会返回 invalid parameter，因此这里显式补全配置目录下 input.conf。 */
+  reloadConfig(file) {
+    const target = file || (this.configDir ? path.join(this.configDir, 'input.conf') : '');
+    if (!target) return Promise.resolve();
+    return this.command('load-input-conf', target).catch(() => {});
+  }
 
   /**
    * 退出 mpv。savePosition 为真时先显式把当前播放位置写进 watch_later；

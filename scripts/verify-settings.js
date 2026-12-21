@@ -11,6 +11,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
+const { parseExtraArgs } = require('../src/main/args.js');
 const PORT = 9299;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/ffmpeg-test.mp4';
 const SIBLING = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/ffmpeg-test2.mp4';
@@ -94,6 +95,11 @@ const props = async (ws, names) => jev(ws,
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const backup = readSettingsFile();
   try {
+    const parsedArgs = parseExtraArgs('--osd-font="Comic Sans MS" --title=\'My Video\' --flag --screenshot-directory="C:\\Users\\My Name\\Pics"');
+    check('额外启动参数按引号完整保留带空格的值',
+      JSON.stringify(parsedArgs) === JSON.stringify([
+        '--osd-font=Comic Sans MS', '--title=My Video', '--flag', '--screenshot-directory=C:\\Users\\My Name\\Pics'
+      ]), JSON.stringify(parsedArgs));
     app = await launch(env);
     const ws = app.ws;
     await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
@@ -200,13 +206,16 @@ const props = async (ws, names) => jev(ws,
       JSON.stringify(afterPrev));
     await set(ws, { playback: { loopMode: 'off' } });
 
-    // 8. 启动时全屏
-    await set(ws, { general: { autoFullscreen: true } });
+    // 8. 启动时全屏 + 带空格引号的额外启动参数（重启内核后才读取）
+    await set(ws, { general: { autoFullscreen: true }, advanced: { extraArgs: '--osd-font="Comic Sans MS"' } });
     await closeApp(app.child);
     app = null;
     app = await launch(env);
     layout = await jev(app.ws, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     check('启动时全屏真正生效', layout.mainFullscreen === true, JSON.stringify({ mainFullscreen: layout.mainFullscreen }));
+    const extra = await props(app.ws, ['options/osd-font']);
+    check('重启后带空格的 mpv 额外参数按单个选项值生效',
+      extra['options/osd-font'] === 'Comic Sans MS', JSON.stringify(extra));
 
     await closeApp(app.child);
     app = null;

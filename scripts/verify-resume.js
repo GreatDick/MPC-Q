@@ -86,6 +86,18 @@ function hasRecord() {
   if (!fs.existsSync(dir)) return false;
   return fs.readdirSync(dir).some(f => { try { return /start=\d/.test(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (e) { return false; } });
 }
+function maxRecordStart() {
+  const dir = watchLaterDir();
+  if (!fs.existsSync(dir)) return 0;
+  let max = 0;
+  for (const f of fs.readdirSync(dir)) {
+    try {
+      const m = /^start=([\d.]+)/m.exec(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (m) max = Math.max(max, Number(m[1]) || 0);
+    } catch (e) { /* ignore */ }
+  }
+  return max;
+}
 
 (async () => {
   let app = null;
@@ -167,12 +179,32 @@ function hasRecord() {
       !!afterFirst.path && typeof afterFirst['time-pos'] === 'number' && afterFirst['time-pos'] > 0.4,
       `before=${JSON.stringify(beforeFirst)} action=${firstDouble && firstDouble.lastDoubleClickAction} after=${JSON.stringify(afterFirst)}`);
 
-    // 5. 关闭「记住播放位置」后，停止不再写记录。
+    // 5. 关闭「记住播放位置」：已有旧记录也不能被沿用，且停止不再写新记录。
     const settingsPath = path.join(process.env.APPDATA || '', 'MPV-Q', 'settings.json');
     const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
     try {
-      await ev(app.ws, 212, `window.mpvq.setSettings({playback:{rememberPos:false}}); true`);
+      await ev(app.ws, 2120, `window.mpvq.setSettings({playback:{rememberPos:true, autoplayNext:false}}); true`);
       await sleep(300);
+      clearRecords();
+      await ev(app.ws, 2121, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+      await sleep(1800);
+      await ev(app.ws, 2122, `window.mpvq.signalStop(); true`);
+      await sleep(700);
+      const oldStart = maxRecordStart();
+      check('关闭记忆前已有可复用的旧续播记录', oldStart > 0.9, `start=${oldStart}`);
+
+      await ev(app.ws, 212, `window.mpvq.setSettings({playback:{rememberPos:false}}); true`);
+      await sleep(350);
+      // 故意保留上面的旧 watch_later，验证关闭记忆后打开同一文件不会跳到旧位置。
+      await ev(app.ws, 2123, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+      await sleep(550);
+      const fresh = await jev(app.ws, 2124, `(async()=>JSON.stringify(await window.mpvq.getProps(['time-pos','pause'])))()`);
+      check('关闭记住播放位置后不沿用旧续播记录，从头播放',
+        typeof fresh['time-pos'] === 'number' && fresh['time-pos'] < 1.0 && fresh.pause === false,
+        `oldStart=${oldStart} fresh=${JSON.stringify(fresh)}`);
+
+      await ev(app.ws, 2125, `window.mpvq.signalStop(); true`);
+      await sleep(600);
       clearRecords();
       await ev(app.ws, 213, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
       await sleep(1200);

@@ -9,6 +9,7 @@ const { ConfigManager, DATA_DIR, mergeSettings, STATS_STYLE_CLI_OPTS } = require
 const { VideoContainer, cursorScreenPos } = require('./win32');
 const updater = require('./updater');
 const nas = require('./nas');
+const { parseExtraArgs } = require('./args');
 
 const isDev = process.argv.includes('--dev');
 let mainWindow = null;
@@ -287,7 +288,8 @@ function openSettingsWindow(section) {
     return true;
   }
   const parent = isAlive(mainWindow) ? mainWindow.getBounds() : null;
-  const work = screen.getPrimaryDisplay().workArea;
+  // 跟随主窗口所在显示器居中；多显示器时不能固定使用主屏，否则设置窗会跑到另一块屏幕上。
+  const work = (parent ? screen.getDisplayMatching(parent) : screen.getPrimaryDisplay()).workArea;
   const width = Math.min(900, work.width - 40);
   const height = Math.min(660, work.height - 40);
   const bx = parent ? Math.round(parent.x + (parent.width - width) / 2) : Math.round(work.x + (work.width - width) / 2);
@@ -345,11 +347,16 @@ function openUrlWindow(append = false) {
     return true;
   }
   const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null;
+  const work = (parent ? screen.getDisplayMatching(parent) : screen.getPrimaryDisplay()).workArea;
+  const width = Math.min(660, work.width - 24);
+  const height = Math.min(340, work.height - 24);
+  const bx = parent ? Math.round(parent.x + (parent.width - width) / 2) : Math.round(work.x + (work.width - width) / 2);
+  const by = parent ? Math.round(parent.y + (parent.height - height) / 2) : Math.round(work.y + (work.height - height) / 2);
   urlWindow = new BrowserWindow({
-    width: 660,
-    height: 340,
-    x: parent ? Math.max(0, Math.round(parent.x + (parent.width - 660) / 2)) : undefined,
-    y: parent ? Math.max(0, Math.round(parent.y + (parent.height - 340) / 2)) : undefined,
+    width,
+    height,
+    x: Math.min(Math.max(work.x, bx), work.x + work.width - width),
+    y: Math.min(Math.max(work.y, by), work.y + work.height - height),
     minWidth: 520,
     minHeight: 300,
     resizable: false,
@@ -821,18 +828,19 @@ function notifyContextMenu(pos) {
 }
 
 /** 比较两个媒体来源（本地路径按绝对路径归一化，URL 原样比较）。 */
+function pathKey(p) {
+  const resolved = path.resolve(String(p));
+  // Windows 路径不区分大小写：用户通过不同大小写路径打开同一文件时仍应视为同一来源。
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function sameSourcePath(a, b) {
   if (!a || !b) return false;
   try {
     const sa = String(a), sb = String(b);
     if (URL_RE.test(sa) || URL_RE.test(sb)) return sa === sb;
-    return path.resolve(sa) === path.resolve(sb);
+    return pathKey(sa) === pathKey(sb);
   } catch (e) { return String(a) === String(b); }
-}
-
-function parseExtraArgs(text) {
-  if (!text || typeof text !== 'string') return [];
-  return text.split(/\s+/).filter(Boolean);
 }
 
 /** 自定义请求头：每行一个「Name: value」，忽略空行与注释。 */
@@ -846,12 +854,13 @@ function scheduleMpvIdleCheck(controller) {
   setTimeout(async () => {
     if (controller !== mpv || !controller.ready || !controller.connected) return;
     try {
-      const [pos, idle] = await Promise.all([
+      const [pos, idle, pl] = await Promise.all([
         controller.getProperty('playlist-pos').catch(() => null),
-        controller.getProperty('core-idle').catch(() => null)
+        controller.getProperty('core-idle').catch(() => null),
+        controller.getProperty('playlist').catch(() => [])
       ]);
       if (controller !== mpv || !controller.ready) return;
-      if (idle !== true || Number(pos) >= 0) return;
+      if (idle !== true || (typeof pos === 'number' && pos >= 0)) return;
       fileLoading = false;
       currentFile = '';
       lastPlaybackPos = 0;
@@ -862,7 +871,9 @@ function scheduleMpvIdleCheck(controller) {
       autoNextToken++;
       pendingSeekAfterLoad = null;
       pendingAttach = null;
-      notifyUI('playback-idle', null);
+      // 移除正在播放的最后一项后，mpv 会停在空闲态，但列表前面的项仍可能存在。
+      // 把真实剩余列表一起交给界面，避免面板被误清空、无法再点播剩余条目。
+      notifyUI('playback-idle', Array.isArray(pl) ? pl : []);
     } catch (e) { /* mpv 又切到新文件或已退出时忽略 */ }
   }, 200);
 }
@@ -1779,7 +1790,11 @@ async function prepareUpdate() {
   updatePreparing = true;
   try {
     const info = updateInfo || await checkForUpdates(true);
-    if (!info || !info.available || !info.asset) return { ok: false, error: '当前已是最新版本' };
+    if (!info) return { ok: false, error: '检查更新失败' };
+    if (info.error) return { ok: false, error: info.error };
+    if (!info.available || !info.asset) {
+      return { ok: false, error: info.hasAsset === false ? '当前版本没有可用的安装包' : '当前已是最新版本' };
+    }
     updateBusy = true;
     notifyUpdate('progress', { phase: 'prepare', percent: 0 });
     try {
@@ -1905,6 +1920,9 @@ function applySettingsToMpv(prev, force) {
   // 续播记录统一由播放器在「停止/退出」时显式写入；让 mpv 自动保存
   // 会在片尾竞态写回位置，导致播完重开偶发续播而不是从头播放。
   set('save-position-on-quit', 'no');
+  // 关闭「记住播放位置」后，mpv 自身也不能再自动读取历史 watch_later 记录；
+  // 否则旧的续播位置仍会在打开文件时被套用（旧版本只做到停止时不写新记录）。
+  set('resume-playback', s.playback.rememberPos !== false);
   // 启用 AMD 插帧时必须用 D3D11VA 帧喂给 amf_frc；若用户明确选「关闭」硬解，则保持软件解码并走 format=d3d11 上传路径。
   const amdOn = amdFrcConfig(s.video).enabled;
   const effectiveHwdec = amdOn && s.video.hwdec !== 'no' ? 'd3d11va' : s.video.hwdec;
@@ -1915,7 +1933,7 @@ function applySettingsToMpv(prev, force) {
   set('keepaspect', s.video.keepaspect ? 'yes' : 'no');
   set('deinterlace', s.video.deinterlace ? 'yes' : 'no');
   set('screenshot-format', s.video.screenshotFormat);
-  set('screenshot-directory', s.advanced.screenshotDir);
+  set('screenshot-directory', config.getScreenshotDir());
   set('sub-auto', s.subtitle.autoLoad ? 'fuzzy' : 'no');
   set('sub-font-size', s.subtitle.fontSize);
   set('sub-color', s.subtitle.color);
@@ -2049,11 +2067,21 @@ function addSubtitles(files) {
       return false;
     }
     let chain = Promise.resolve();
+    let added = 0;
+    let lastName = '';
+    let lastErr = '';
     files.forEach((file, i) => {
-      chain = chain.then(() => mpv.command('sub-add', file, i === 0 ? 'select' : 'auto').catch(() => {}));
+      chain = chain.then(() => mpv.command('sub-add', file, i === 0 ? 'select' : 'auto').then(() => {
+        added++;
+        lastName = path.basename(file);
+      }).catch(err => { lastErr = err && err.message ? err.message : String(err || ''); }));
     });
     return chain.then(() => {
-      notifyUI('toast', { text: `已加载字幕: ${path.basename(files[0])}` });
+      if (!added) {
+        notifyUI('toast', { text: '字幕加载失败' + (lastErr ? '（' + lastErr + '）' : '') });
+        return false;
+      }
+      notifyUI('toast', { text: `已加载字幕: ${lastName}` });
       return true;
     });
   });
@@ -2187,9 +2215,9 @@ async function runAutoNext(endedPath, token) {
     if (token !== autoNextToken) return;
     const curStr = cur === null || cur === undefined ? '' : String(cur);
     // keep-open=no 时播完会进入 idle，path 变为空；只要没有切到别的文件（token 未变）仍按原文件继续找下一集。
-    if (curStr && path.resolve(curStr) !== path.resolve(endedPath)) return;
+    if (curStr && pathKey(curStr) !== pathKey(endedPath)) return;
     const list = Array.isArray(pl) ? pl : [];
-    const norm = x => path.resolve(String(x));
+    const norm = x => pathKey(String(x));
     const listPaths = list.map(e => (e && e.filename) ? String(e.filename) : '');
     let lastIdx = -1;
     for (let i = listPaths.length - 1; i >= 0; i--) {
@@ -2256,7 +2284,7 @@ function stepPlaylist(direction) {
       lastPlaylistStepAction = 'none';
       return lastPlaylistStepAction;
     }
-    const idx = siblings.findIndex(f => path.resolve(f) === path.resolve(currentPath || ''));
+    const idx = siblings.findIndex(f => pathKey(f) === pathKey(currentPath || ''));
     if (idx < 0) {
       lastPlaylistStepAction = 'none';
       return lastPlaylistStepAction;
@@ -2542,7 +2570,9 @@ function registerIpc() {
   ipcMain.handle('app:get-props', async (_e, names) => {
     const out = {};
     if (!mpv || !mpv.ready || !Array.isArray(names)) return out;
-    await Promise.all(names.map(async n => { out[n] = await mpv.getProperty(n); }));
+    await Promise.all(names.map(async n => {
+      try { out[n] = await mpv.getProperty(n); } catch (e) { out[n] = null; }
+    }));
     return out;
   });
   ipcMain.handle('app:reload-config', async () => {

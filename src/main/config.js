@@ -322,9 +322,11 @@ function ensureSavePositionConfig(dir) {
 function ensureInputBindings(dir) {
   try {
     const input = path.join(dir, 'input.conf');
+    // mpv 0.42 的 load-input-conf 必须带明确文件路径（无参数会报 invalid parameter），
+    // 因此内置重载快捷键始终写入当前配置目录 input.conf 的绝对路径，避免随包升级后失效。
+    const reloadBinding = `Shift+I load-input-conf "${input.replace(/\\/g, '/')}"`;
     if (!fs.existsSync(input)) {
       fs.writeFileSync(input, DEFAULT_INPUT_CONF, 'utf8');
-      return;
     }
     let text = fs.readFileSync(input, 'utf8');
     let changed = false;
@@ -345,8 +347,11 @@ function ensureInputBindings(dir) {
     if (!/^\s*TAB\s+/m.test(text)) {
       additions.push('\n# 视频信息与解码器信息（mpv 原生 stats）\nTAB script-binding stats/display-stats-toggle\n');
     }
-    if (!/^\s*Shift\+I\s+/m.test(text)) {
-      additions.push('\n# 重新载入 input.conf（修改按键绑定后无需重启）\nShift+I load-input-conf\n');
+    if (/^\s*Shift\+I\s+load-input-conf\b/im.test(text)) {
+      const next = text.replace(/^(\s*)Shift\+I\s+load-input-conf\b.*$/gim, `$1${reloadBinding}`);
+      if (next !== text) { text = next; changed = true; }
+    } else if (!/^\s*Shift\+I\s+/m.test(text)) {
+      additions.push(`\n# 重新载入 input.conf（修改按键绑定后无需重启）\n${reloadBinding}\n`);
     }
     if (additions.length) { text += additions.join(''); changed = true; }
     if (changed) fs.writeFileSync(input, text, 'utf8');
@@ -431,14 +436,77 @@ function migrateBrandComments(dir) {
   }
 }
 
+function isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function cloneJson(v) {
+  return JSON.parse(JSON.stringify(v));
+}
+
+/**
+ * 按默认设置的结构清理外部配置文件。
+ * 手改/损坏的 settings.json（如 "advanced": null、"recentFiles": "x"）不能把整份配置
+ * 变成错误类型，否则启动阶段访问 settings.advanced.screenshotDir 会直接崩溃。
+ */
+function sanitizeValue(value, fallback) {
+  if (Array.isArray(fallback)) {
+    return Array.isArray(value)
+      ? value.filter(v => typeof v === 'string' && v).slice(0, 20)
+      : cloneJson(fallback);
+  }
+  if (isPlainObject(fallback)) {
+    const keys = Object.keys(fallback);
+    if (!keys.length) {
+      // 动态映射（目前是 playback.resumePositions）：只保留形如进度记录的对象。
+      const out = {};
+      if (isPlainObject(value)) {
+        for (const [k, v] of Object.entries(value)) {
+          if (!isPlainObject(v)) continue;
+          const rec = {};
+          if (typeof v.pos === 'number' && Number.isFinite(v.pos)) rec.pos = v.pos;
+          if (typeof v.duration === 'number' && Number.isFinite(v.duration)) rec.duration = v.duration;
+          if (typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt)) rec.updatedAt = v.updatedAt;
+          out[k] = rec;
+        }
+      }
+      return out;
+    }
+    const src = isPlainObject(value) ? value : {};
+    const out = {};
+    for (const k of keys) out[k] = sanitizeValue(src[k], fallback[k]);
+    return out;
+  }
+  if (typeof fallback === 'number') {
+    return (typeof value === 'number' && Number.isFinite(value)) ? value : fallback;
+  }
+  if (typeof fallback === 'boolean') return typeof value === 'boolean' ? value : fallback;
+  if (typeof fallback === 'string') return typeof value === 'string' ? value : fallback;
+  return value === undefined ? fallback : value;
+}
+
+function sanitizeSettings(raw) {
+  const out = sanitizeValue(raw, DEFAULT_SETTINGS);
+  // windowBounds 是可选动态字段（不在默认设置里），合法时单独保留供窗口恢复位置使用。
+  const wb = isPlainObject(raw) && isPlainObject(raw.general) ? raw.general.windowBounds : null;
+  if (isPlainObject(wb) && ['x', 'y', 'width', 'height'].every(k => typeof wb[k] === 'number' && Number.isFinite(wb[k]))) {
+    out.general.windowBounds = { x: wb.x, y: wb.y, width: wb.width, height: wb.height };
+  }
+  return out;
+}
+
 function deepMerge(target, source) {
+  if (!isPlainObject(target) || !isPlainObject(source)) return target;
   for (const key of Object.keys(source)) {
-    if (source[key] && typeof source[key] === 'object' && !Array.isArray(source[key])) {
-      if (!target[key] || typeof target[key] !== 'object') target[key] = {};
-      deepMerge(target[key], source[key]);
+    const value = source[key];
+    if (isPlainObject(value)) {
+      if (!isPlainObject(target[key])) target[key] = {};
+      deepMerge(target[key], value);
+    } else if (Array.isArray(value)) {
+      target[key] = value.slice();
     } else {
       // 用户修改必须覆盖旧值；原实现只在 undefined 时赋值，导致任何设置都保存不了。
-      target[key] = source[key];
+      target[key] = value;
     }
   }
   return target;
@@ -500,7 +568,7 @@ class ConfigManager {
   load() {
     try {
       const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-      const merged = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), raw);
+      const merged = sanitizeSettings(deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), raw));
       const before = JSON.stringify(merged);
       const migrated = migrateLegacyBranding(merged);
       // 需要比较整份设置（不仅 playback）：截图目录、自定义 mpv 配置目录也会被迁移并写回。
@@ -517,7 +585,7 @@ class ConfigManager {
   }
 
   save(settings) {
-    if (settings) this.settings = deepMerge(this.settings, settings);
+    if (settings) this.settings = sanitizeSettings(deepMerge(this.settings, settings));
     ensureDir(DATA_DIR);
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(this.settings, null, 2), 'utf8');
     this.ensureStructure();
@@ -651,8 +719,9 @@ class ConfigManager {
 
 /** 生成「默认值 + 补丁」合并后的设置副本，不修改原对象。 */
 function mergeSettings(base, patch) {
-  const merged = JSON.parse(JSON.stringify(base || DEFAULT_SETTINGS));
-  return deepMerge(merged, patch || {});
+  const merged = cloneJson(isPlainObject(base) ? base : DEFAULT_SETTINGS);
+  deepMerge(merged, patch);
+  return sanitizeSettings(merged);
 }
 
 module.exports = {

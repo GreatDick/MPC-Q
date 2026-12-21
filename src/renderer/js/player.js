@@ -241,8 +241,9 @@ class PlayerController {
       if (Array.isArray(data)) this.state.playlist = data;
       this.onPlaylistChange && this.onPlaylistChange(this.state.playlist);
     } else if (type === 'playback-idle') {
-      // 播放列表里的当前项（最后一项）被移除后 mpv 进入空闲；这里与主动停止一样回到待机界面。
-      this.enterIdleState(true);
+      // 播放列表里的当前项（最后一项）被移除后 mpv 进入空闲；这里与主动停止一样回到待机界面，
+      // 但保留 mpv 里仍然存在的其它播放列表项，避免面板被误清空。
+      this.enterIdleState(Array.isArray(data) ? data : []);
     } else if (type === 'mpv-exited') {
       this.mediaLoaded = false;
       this.audioOnly = false;
@@ -474,17 +475,16 @@ class PlayerController {
 
   toggleMute() { this.api.mpv('cycle', ['mute']); }
 
-  /** 回到「未加载媒体」的待机状态；notifyPlaylist 为真时同步清空播放列表面板。 */
-  enterIdleState(notifyPlaylist) {
+  /** 回到「未加载媒体」的待机状态；playlist 传入 mpv 当前剩余播放列表（默认清空）。 */
+  enterIdleState(playlist) {
     this.cancelEndTimer();
     this.ended = false;
     this.mediaLoaded = false;
     this.audioOnly = false;
-    if (notifyPlaylist) {
-      this.state.playlist = [];
-      this.state['playlist-pos'] = -1;
-      this.onPlaylistChange && this.onPlaylistChange([]);
-    }
+    const list = Array.isArray(playlist) ? playlist : [];
+    this.state.playlist = list;
+    this.state['playlist-pos'] = -1;
+    this.onPlaylistChange && this.onPlaylistChange(list);
     this.state['media-title'] = '';
     this.state.pause = false;
     this.state['eof-reached'] = false;
@@ -501,6 +501,7 @@ class PlayerController {
     this.state['container-fps'] = 0;
     this.el.centerHint.classList.remove('dim');
     this.applyVisibility();
+    this.updateDanmakuState();
     this.render();
   }
 
@@ -520,8 +521,13 @@ class PlayerController {
     this.state['ab-loop-b'] = 'no';
     this.state.chapters = [];
     this.state.chapter = -1;
+    this.state['track-list'] = [];
+    this.state['video-params'] = {};
+    this.state['audio-params'] = {};
+    this.state['container-fps'] = 0;
     this.el.centerHint.classList.remove('dim');
     this.applyVisibility();
+    this.updateDanmakuState();
     this.onPlaylistChange && this.onPlaylistChange([]);
     this.render();
     // 主进程的 signal-stop 会先写续播位置，再卸载当前项并清空播放列表；

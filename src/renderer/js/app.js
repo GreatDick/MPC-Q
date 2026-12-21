@@ -172,7 +172,6 @@
     // 兼容不同键盘布局：`,` 与 Shift+, 产生的 `<` 都映射为逐帧后退（原 'Shift+,' 在多数布局下永远匹配不到）。
     ',': ['frame-back-step'],
     '<': ['frame-back-step'],
-    'Shift+I': ['load-input-conf'],
     // Tab 显示 mpv 原生 stats（视频信息、解码器、帧率等），不再使用默认焦点切换。
     'TAB': ['script-binding', 'stats/display-stats-toggle']
   };
@@ -231,6 +230,12 @@
     if (e.key === 'Backspace' ? navKey : (navKey && (e.key === 'p' || e.key === 'P'))) { e.preventDefault(); api.playlistStep(-1); return; }
     // 空格走播放器统一入口：播放中切换暂停；待机时重播最近文件/打开文件；播完后从头重播。
     if (e.key === ' ' && navKey) { e.preventDefault(); player.togglePause(); return; }
+    // Shift+I 重新载入 input.conf 与运行时设置（主进程显式传入 input.conf 路径，兼容 mpv 0.42）。
+    if (navKey && e.shiftKey && e.key && e.key.toLowerCase() === 'i') {
+      e.preventDefault();
+      api.reloadConfig().then(() => player.showToast('已重新载入快捷键与设置')).catch(() => {});
+      return;
+    }
 
     const key = mpvKey(e);
     // Tab 必须阻止浏览器默认焦点遍历，否则按下后会跳到下一个控件并打断信息面板。

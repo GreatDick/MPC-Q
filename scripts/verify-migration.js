@@ -238,6 +238,29 @@ try {
       ok(fs.existsSync(path.join(appdata, 'MPV-Q', 'Cache', 'data.bin')), '其它旧目录的缓存未合并');
     });
   }
+
+  // ---------- 场景 9：损坏/手改的异常字段不能让配置加载崩溃，合法窗口位置需保留 ----------
+  {
+    const appdata = path.join(ROOT, 'case9');
+    const bounds = { x: 100, y: 120, width: 1280, height: 760 };
+    write(path.join(appdata, 'MPV-Q', 'settings.json'), JSON.stringify({
+      general: { windowBounds: bounds },
+      advanced: null,
+      playback: { recentFiles: 'not-an-array', resumePositions: ['bad'], defaultVolume: '80' },
+      video: { amdFrc: null, hwdec: 123 }
+    }));
+    const out = runApp(appdata);
+    check('异常字段自动回落到默认值，不因 advanced=null 等情况启动崩溃', () => {
+      ok(out.settings.advanced && typeof out.settings.advanced === 'object', 'advanced 未回落为对象');
+      eq(out.settings.advanced.useSystemMpvConfig, false, 'advanced.useSystemMpvConfig 默认值');
+      eq(out.settings.playback.recentFiles, [], 'recentFiles 非数组应回落为空数组');
+      eq(out.settings.playback.resumePositions, {}, 'resumePositions 非对象应回落为空对象');
+      eq(out.settings.playback.defaultVolume, 80, 'defaultVolume 非数字应回落默认值');
+      ok(out.settings.video.amdFrc && out.settings.video.amdFrc.enabled === false, 'amdFrc 未回落为默认对象');
+      eq(out.settings.video.hwdec, 'auto', 'hwdec 非字符串应回落默认值');
+      eq(out.settings.general.windowBounds, bounds, '合法窗口位置应保留');
+    });
+  }
 } finally {
   try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch (e) {}
 }
