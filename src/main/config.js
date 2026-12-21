@@ -12,6 +12,10 @@ const LEGACY_DATA_DIRS = [
   path.join(APPDATA_BASE, 'MPC-Q'),
   path.join(APPDATA_BASE, 'Aurora Player')
 ];
+function dirHasEntries(dir) {
+  try { return fs.existsSync(dir) && fs.readdirSync(dir).length > 0; } catch (e) { return false; }
+}
+
 if (!fs.existsSync(DATA_DIR)) {
   for (const legacyDir of LEGACY_DATA_DIRS) {
     if (!fs.existsSync(legacyDir)) continue;
@@ -25,6 +29,16 @@ if (!fs.existsSync(DATA_DIR)) {
         break;
       } catch (e2) { /* 只读目录时跳过 */ }
     }
+  }
+} else if (!fs.existsSync(path.join(DATA_DIR, 'settings.json'))) {
+  // 新版目录已被提前创建但还没有设置文件（例如 Electron 首次启动预建 userData 或上次迁移中断），
+  // 此时仍应把旧目录里缺失的文件合并进来；force:false 保证不覆盖新目录已有内容。
+  for (const legacyDir of LEGACY_DATA_DIRS) {
+    if (!dirHasEntries(legacyDir)) continue;
+    try {
+      fs.cpSync(legacyDir, DATA_DIR, { recursive: true, errorOnExist: false, force: false });
+      break;
+    } catch (e) { /* 只读目录时跳过 */ }
   }
 }
 const MPV_CONFIG_DIR = path.join(DATA_DIR, 'mpv');
@@ -210,7 +224,7 @@ plot_bg_border_color=3A4650
 
 // v1.13.0 的旧默认配色（全屏同色、无底框）。只迁移“完全未改动”的旧默认文件，
 // 用户自行改过 stats.conf 时保持原样。
-const LEGACY_STATS_OPTS_CONTENT = `# MPV-Q — Tab 信息面板配色
+const LEGACY_STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
 # ASS 颜色格式 BBGGRR；FFDC78 是浅青色，配黑色描边保证亮画面下可读。
 font_color=FFDC78
 border_color=000000
@@ -221,7 +235,7 @@ plot_bg_color=1A1A1A
 `;
 
 // v1.15.4 的默认配色：当时误把 RGB 写成 BBGGRR（FFF3D8 实际显示为浅蓝），一并迁移修正。
-const V154_STATS_OPTS_CONTENT = `# MPV-Q — Tab 信息面板配色
+const V154_STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
 # ASS 颜色格式 BBGGRR；白色粗体标签 + 亮青色数值 + 深色底框，亮暗画面都可读。
 font_color=FFF3D8
 ass_b1={\\b1\\1c&HFFFFFF&}
@@ -348,22 +362,50 @@ function removeLegacyBridge(dir) {
   } catch (e) { /* 只读或无权限时忽略 */ }
 }
 
-/** 将旧品牌写入的 WebDAV 稳定引用 mpvq-nas 旧 scheme 统一迁移为新 scheme。 */
+/** 将旧品牌写入的 WebDAV 稳定引用 mpcq-nas:// 统一迁移为 mpvq-nas://，并修正旧品牌默认路径。 */
 function migrateLegacyBranding(settings) {
   const oldScheme = /^mpcq-nas:\/\//i;
   const fix = v => (typeof v === 'string' ? v.replace(oldScheme, 'mpvq-nas://') : v);
+  const samePath = (a, b) => typeof a === 'string' && typeof b === 'string' &&
+    path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
   try {
     const pb = settings && settings.playback;
     if (pb) {
-      if (Array.isArray(pb.recentFiles)) pb.recentFiles = pb.recentFiles.map(fix);
+      if (Array.isArray(pb.recentFiles)) {
+        // 新旧 scheme 同时存在时去重，避免最近播放出现两条指向同一网络文件的记录。
+        const seen = new Set();
+        const recent = [];
+        for (const f of pb.recentFiles) {
+          const nf = fix(f);
+          const key = (typeof nf === 'string' && /^mpvq-nas:\/\//i.test(nf)) ? nf.toLowerCase() : nf;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          recent.push(nf);
+        }
+        pb.recentFiles = recent;
+      }
       if (pb.resumePositions && typeof pb.resumePositions === 'object' && !Array.isArray(pb.resumePositions)) {
         const migrated = {};
+        const legacyEntries = [];
+        // 先保留已经是新 scheme 的记录，再补入旧记录，确保同名时新记录优先、不被旧记录覆盖。
         for (const [k, v] of Object.entries(pb.resumePositions)) {
+          if (oldScheme.test(k)) legacyEntries.push([k, v]);
+          else migrated[k] = v;
+        }
+        for (const [k, v] of legacyEntries) {
           const nk = fix(k);
           if (!(nk in migrated)) migrated[nk] = v;
         }
         pb.resumePositions = migrated;
       }
+    }
+    const adv = settings && settings.advanced;
+    if (adv && typeof adv === 'object') {
+      // 旧品牌默认截图目录/配置目录迁移到新品牌目录，用户自定义的其它路径保持不变。
+      const legacyShots = ['MPC-Q', 'Aurora Player'].map(n => path.join(os.homedir(), 'Pictures', n));
+      if (legacyShots.some(d => samePath(d, adv.screenshotDir))) adv.screenshotDir = DEFAULT_SCREENSHOT_DIR;
+      const legacyMpvDirs = LEGACY_DATA_DIRS.map(d => path.join(d, 'mpv'));
+      if (legacyMpvDirs.some(d => samePath(d, adv.mpvConfigDir))) adv.mpvConfigDir = MPV_CONFIG_DIR;
     }
   } catch (e) { /* 个别异常字段不影响加载 */ }
   return settings;
@@ -454,9 +496,10 @@ class ConfigManager {
     try {
       const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
       const merged = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), raw);
-      const before = JSON.stringify(merged.playback || null);
+      const before = JSON.stringify(merged);
       const migrated = migrateLegacyBranding(merged);
-      if (JSON.stringify(migrated.playback || null) !== before) {
+      // 需要比较整份设置（不仅 playback）：截图目录、自定义 mpv 配置目录也会被迁移并写回。
+      if (JSON.stringify(migrated) !== before) {
         try {
           fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
           fs.writeFileSync(SETTINGS_FILE, JSON.stringify(migrated, null, 2), 'utf8');

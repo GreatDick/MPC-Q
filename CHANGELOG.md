@@ -3,6 +3,21 @@
 本文件记录 MPV-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.16.1 — 更名迁移边界修复与回归补强
+
+### 修复
+
+- **预建空目录导致旧数据不迁移**：若 `%APPDATA%\MPV-Q` 在配置加载前已被提前创建（Electron 预建 userData 或上次迁移中断）且还没有 `settings.json`，v1.16.0 会因“新目录已存在”跳过迁移。现在会检测该情况，并把 `%APPDATA%\MPC-Q`（或更早的 `Aurora Player`）中缺失的文件合并复制过来；`force:false` 保证不覆盖新目录已有文件，已有新版 `settings.json` 时也不会拿旧设置覆盖。
+- **最近播放 / 续播记录新旧键冲突**：迁移 `mpcq-nas://` 时改为先保留新 scheme 记录、再补入旧记录，同名时新记录优先；`recentFiles` 迁移后去重，避免同一条网络播放出现两次。
+- **旧品牌默认路径迁移**：`advanced.screenshotDir` 为旧默认 `Pictures\MPC-Q` / `Pictures\Aurora Player` 时迁移到 `Pictures\MPV-Q`；`advanced.mpvConfigDir` 为旧配置目录时迁移到新的 `%APPDATA%\MPV-Q\mpv`；用户自定义的其它路径保持不变。设置写回判断改为比较整份设置，确保这些迁移会落盘。
+- **旧配色迁移常量恢复旧文件头**：`LEGACY_STATS_OPTS_CONTENT` 与 `V154_STATS_OPTS_CONTENT` 的精确匹配头恢复为 `# MPC-Q`（此前更名时被一并改成了 `# MPV-Q`，导致旧默认 `stats.conf` 的精确匹配失效，只靠 `hasOldBlue` 兜底）。现在精确匹配和兜底都正常。
+- **新增迁移专项回归**：`scripts/verify-migration.js` 覆盖首次升级、预建空目录合并、已有新设置不被覆盖、Aurora 目录迁移、自定义 `stats.conf` 保留、旧默认配色迁移共 7 项断言。
+
+### 验证
+
+- `verify-migration` 7/7；`verify-settings`、`verify-optimization`、`verify-features`、`verify-external`、`verify-core-path`、`verify-hwdec`、`verify-recovery`、`verify-amd-frc`、`verify-nas-recent`、`verify-nas-webdav`、`verify-network` 等回归全部通过。
+- 真实鼠标注入类用例（`verify-play-interactions` 的 4 项、`verify-resume` 的 1 项）在当前无前台窗口的远程会话中无法把窗口置前，属于测试环境限制，并非代码逻辑失败；其余断言均通过。
+
 ## v1.16.0 — 项目更名 MPV-Q（MPC-Q → MPV-Q）
 
 ### 更名范围
