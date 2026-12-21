@@ -234,6 +234,17 @@ const props = async (ws, names) => jev(ws,
       replayOk === 'true' && String(replayed.path || '').replace(/\\/g, '/').toLowerCase() === LONG_MEDIA.replace(/\\/g, '/').toLowerCase(),
       `ok=${replayOk} path=${replayed.path}`);
 
+    // 7d. 空闲时按空格/播放键也应回退到后续有效最近记录，而不是只尝试第 0 条
+    await set(ws, { playback: { recentFiles: ['C:/__mpvq_missing_recent__.mp4', LONG_MEDIA] } });
+    await ev(ws, `window.mpvq.clearPlaylist().then(()=>true)`);
+    await sleep(400);
+    await ev(ws, `window.__mpvq.player.openWhenIdle(); true`);
+    await sleep(1200);
+    const idlePlay = await props(ws, ['path', 'pause']);
+    check('空闲时点击播放/空格也会回退打开后续有效最近记录',
+      String(idlePlay.path || '').replace(/\\/g, '/').toLowerCase() === LONG_MEDIA.replace(/\\/g, '/').toLowerCase() && idlePlay.pause === false,
+      JSON.stringify(idlePlay));
+
     // 8. 启动时全屏 + 带空格引号的额外启动参数（重启内核后才读取）
     await set(ws, { general: { autoFullscreen: true }, advanced: { extraArgs: '--osd-font="Comic Sans MS"' } });
     await closeApp(app.child);
@@ -244,6 +255,25 @@ const props = async (ws, names) => jev(ws,
     const extra = await props(app.ws, ['options/osd-font']);
     check('重启后带空格的 mpv 额外参数按单个选项值生效',
       extra['options/osd-font'] === 'Comic Sans MS', JSON.stringify(extra));
+
+    // 9. 历史配置中的失效路径（移动盘弹出/外置内核被删）不应阻塞其它无关设置的保存
+    await closeApp(app.child);
+    app = null;
+    const stale = JSON.parse(readSettingsFile());
+    stale.advanced = Object.assign({}, stale.advanced, { screenshotDir: MEDIA, useSystemMpvConfig: false });
+    stale.external = Object.assign({}, stale.external, { corePath: path.join(ROOT, '__mpvq_missing_core__.exe') });
+    writeSettingsFile(JSON.stringify(stale, null, 2));
+    app = await launch(env);
+    const unrelated = await ev(app.ws,
+      `window.mpvq.setSettings({playback:{defaultVolume:41}}).then(s=>JSON.stringify({ok:true,v:s.playback.defaultVolume})).catch(e=>JSON.stringify({ok:false,e:String((e&&e.message)||e)}))`);
+    const unrelatedParsed = JSON.parse(unrelated);
+    check('历史设置中的失效截图目录/外置内核不阻塞无关设置保存',
+      unrelatedParsed.ok === true && unrelatedParsed.v === 41, unrelated);
+    const rejectChanged = await ev(app.ws,
+      `window.mpvq.setSettings({advanced:{screenshotDir:${JSON.stringify(SIBLING)}}}).then(()=>JSON.stringify({ok:true})).catch(e=>JSON.stringify({ok:false,e:String((e&&e.message)||e)}))`);
+    const rejectParsed = JSON.parse(rejectChanged);
+    check('修改为新的无效截图目录仍会被拒绝',
+      rejectParsed.ok === false && /截图目录/.test(rejectParsed.e || ''), rejectChanged);
 
     await closeApp(app.child);
     app = null;

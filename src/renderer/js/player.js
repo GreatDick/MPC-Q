@@ -445,11 +445,16 @@ class PlayerController {
         if (Array.isArray(files) && files.length) this.api.openFiles(files, false);
       }).catch(() => {});
       if (hasRecent) {
-        this.api.replayRecent(0).then(ok => { if (!ok) openDialog(); }).catch(openDialog);
+        // 不传序号：主进程会依次尝试最近记录，最新一条已移动/删除时仍能打开后面的有效历史。
+        this.api.replayRecent().then(ok => { if (!ok) openDialog(); }).catch(openDialog);
       } else {
         openDialog();
       }
-    }).catch(() => {});
+    }).catch(() => {
+      this.api.openFileDialog().then(files => {
+        if (Array.isArray(files) && files.length) this.api.openFiles(files, false);
+      }).catch(() => {});
+    });
   }
 
   togglePause() {

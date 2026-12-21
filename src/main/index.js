@@ -1643,10 +1643,16 @@ async function syncAmdFrcNow(showToast) {
   }
 }
 
-/** 校验高级页里的自定义目录：保存前实际尝试创建，避免写入一个启动后无法使用甚至导致回退的路径。 */
-function validateAdvancedPaths(candidate) {
+/**
+ * 校验高级页里的自定义目录：保存前实际尝试创建，避免写入一个启动后无法使用甚至导致回退的路径。
+ * prev 为已保存配置：只校验本次发生变化的目录，防止历史配置中的坏路径（移动盘弹出/网络盘断开）
+ * 阻塞其它无关设置的保存。
+ */
+function validateAdvancedPaths(candidate, prev) {
   const adv = (candidate && candidate.advanced) || {};
-  const check = (raw, label, requiredDir) => {
+  const prevAdv = (prev && prev.advanced) || {};
+  const norm = v => (v === undefined || v === null ? '' : String(v).trim());
+  const check = (raw, label, requiredDirs) => {
     if (raw === undefined || raw === null) return null;
     if (typeof raw !== 'string') return `${label}必须是文本`;
     const value = raw.trim();
@@ -1655,44 +1661,59 @@ function validateAdvancedPaths(candidate) {
     if (value.length > 1000) return `${label}路径过长（最多 1000 个字符）`;
     try {
       fs.mkdirSync(value, { recursive: true });
-      if (requiredDir) fs.mkdirSync(path.join(value, requiredDir), { recursive: true });
+      for (const dir of (Array.isArray(requiredDirs) ? requiredDirs : [requiredDirs])) {
+        if (dir) fs.mkdirSync(path.join(value, dir), { recursive: true });
+      }
       if (!fs.statSync(value).isDirectory()) return `${label}不是有效目录：${value}`;
     } catch (e) {
       return `${label}无效或无法创建：${value}`;
     }
     return null;
   };
-  const shotErr = check(adv.screenshotDir, '截图目录', '');
-  if (shotErr) return shotErr;
-  if (adv.useSystemMpvConfig) {
-    const confErr = check(adv.mpvConfigDir, 'mpv 配置目录', 'watch_later');
+  if (!prev || norm(adv.screenshotDir) !== norm(prevAdv.screenshotDir)) {
+    const shotErr = check(adv.screenshotDir, '截图目录', []);
+    if (shotErr) return shotErr;
+  }
+  const useCfg = !!adv.useSystemMpvConfig;
+  const cfgChanged = !prev || useCfg !== !!prevAdv.useSystemMpvConfig || norm(adv.mpvConfigDir) !== norm(prevAdv.mpvConfigDir);
+  if (useCfg && cfgChanged) {
+    const confErr = check(adv.mpvConfigDir, 'mpv 配置目录', ['watch_later', 'scripts']);
     if (confErr) return confErr;
   }
   return null;
 }
 
-/** 规整并校验 external 设置；返回错误文案，合法时返回 null。会就地清理首尾空白。 */
-function validateExternalSettings(candidate) {
+/**
+ * 规整并校验 external 设置；返回错误文案，合法时返回 null。会就地清理首尾空白。
+ * prev 为已保存配置：外部内核的可执行性只在路径变化时探测，AMD 硬件支持只在插帧配置/内核变化时探测，
+ * 避免驱动临时不可用时连带阻塞音量、主题等无关设置的保存。
+ */
+function validateExternalSettings(candidate, prev) {
   const ext = candidate.external || (candidate.external = {});
+  const prevExt = (prev && prev.external) || {};
+  const normCore = v => String(v === undefined || v === null ? '' : v).replace(/^"|"$/g, '').trim();
   let corePath = ext.corePath === undefined || ext.corePath === null ? '' : ext.corePath;
   if (typeof corePath !== 'string') return '外部 mpv 内核路径必须是文本';
-  corePath = corePath.replace(/^"|"$/g, '').trim();
-  if (/[\u0000-\u001f]/.test(corePath)) return '外部 mpv 内核路径包含非法控制字符';
-  if (corePath.length > 1000) return '外部 mpv 内核路径过长（最多 1000 个字符）';
-  if (corePath) {
-    if (!path.isAbsolute(corePath)) return '外部 mpv 内核路径必须是绝对路径';
-    if (!/\.exe$/i.test(corePath)) return '外部 mpv 内核必须是 .exe 文件';
-    let stat = null;
-    try { stat = fs.statSync(corePath); } catch (e) { return '找不到外部 mpv 内核文件：' + corePath; }
-    if (!stat.isFile()) return '外部 mpv 内核路径不是文件：' + corePath;
-    try {
-      const out = execFileSync(corePath, ['--no-config', '--version'], {
-        timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
-      });
-      if (!/mpv\b/i.test(out || '')) return '所选程序不是有效的 mpv 内核';
-    } catch (e) {
-      const msg = String((e && e.message) || e).split(/\r?\n/)[0].slice(0, 160);
-      return '无法运行外部 mpv 内核：' + msg;
+  corePath = normCore(corePath);
+  const coreChanged = !prev || normCore(prevExt.corePath) !== corePath;
+  if (coreChanged) {
+    if (/[\u0000-\u001f]/.test(corePath)) return '外部 mpv 内核路径包含非法控制字符';
+    if (corePath.length > 1000) return '外部 mpv 内核路径过长（最多 1000 个字符）';
+    if (corePath) {
+      if (!path.isAbsolute(corePath)) return '外部 mpv 内核路径必须是绝对路径';
+      if (!/\.exe$/i.test(corePath)) return '外部 mpv 内核必须是 .exe 文件';
+      let stat = null;
+      try { stat = fs.statSync(corePath); } catch (e) { return '找不到外部 mpv 内核文件：' + corePath; }
+      if (!stat.isFile()) return '外部 mpv 内核路径不是文件：' + corePath;
+      try {
+        const out = execFileSync(corePath, ['--no-config', '--version'], {
+          timeout: 8000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
+        });
+        if (!/mpv\b/i.test(out || '')) return '所选程序不是有效的 mpv 内核';
+      } catch (e) {
+        const msg = String((e && e.message) || e).split(/\r?\n/)[0].slice(0, 160);
+        return '无法运行外部 mpv 内核：' + msg;
+      }
     }
   }
   ext.corePath = corePath;
@@ -1736,7 +1757,9 @@ function validateExternalSettings(candidate) {
   if (hasAmfFrcSpec(ext.videoFilters)) {
     return '「视频滤镜链」中不能手动填写 amf_frc（会与 AMD 插帧开关冲突，且在未加载视频时挂载可能让播放无画面）。请清空它，改用「画面 → AMD 显卡插帧（AFMF）」开关';
   }
-  if (amd.enabled) {
+  const amdChanged = !prev || coreChanged ||
+    JSON.stringify(amdFrcConfig(prev && prev.video)) !== JSON.stringify(amdFrcConfig(candidate.video));
+  if (amd.enabled && amdChanged) {
     const exeForAmf = corePath && fs.existsSync(corePath) ? corePath : platformMpv();
     // 强制刷新：用户可能刚切换了 mpv 内核，不能用旧内核的缓存结果。
     const info = getAmdSupportInfo(true, exeForAmf);
@@ -2475,9 +2498,9 @@ function registerIpc() {
     const prev = appliedSnapshot ? JSON.parse(JSON.stringify(appliedSnapshot)) : null;
     // 先在合并后的副本上校验外部滤镜/解码器/渲染器，校验不通过直接拒绝保存，不污染已保存配置和正在运行的 mpv。
     const candidate = mergeSettings(current, patch || {});
-    const advErr = validateAdvancedPaths(candidate);
+    const advErr = validateAdvancedPaths(candidate, current);
     if (advErr) throw new Error(advErr);
-    const extErr = validateExternalSettings(candidate);
+    const extErr = validateExternalSettings(candidate, current);
     if (extErr) throw new Error(extErr);
     const filterErr = await validateExternalFiltersInMpv(candidate);
     if (filterErr) throw new Error(filterErr);
