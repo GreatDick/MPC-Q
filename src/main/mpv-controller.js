@@ -81,6 +81,7 @@ class MpvController extends EventEmitter {
     this.mpvExe = '';
     this.ipcPath = '';
     this._closing = false;
+    this._exitEmitted = false;
     // keep-open=yes 下播完文件不会自动清掉 watch_later，必须自己跟踪 EOF，
     // 否则退出时 quit-watch-later 会把片尾位置写回，重开就播不了从头。
     this.eofReached = false;
@@ -103,6 +104,7 @@ class MpvController extends EventEmitter {
   start(options) {
     if (this.proc) return;
     this._closing = false;
+    this._exitEmitted = false;
     this.mpvExe = options.mpvExe;
     this.configDir = options.configDir || '';
     // 自定义配置目录时这些子目录可能还不存在，先确保创建，避免 mpv 写续播记录/截图失败。
@@ -136,22 +138,47 @@ class MpvController extends EventEmitter {
     const env = { ...process.env };
     if (options.mpvDir) env.MPVQ_MPV_DIR = options.mpvDir;
     // stdout 不使用：若保留管道而不读取，mpv 输出较多时可能填满缓冲区被阻塞。
-    this.proc = spawn(this.mpvExe, args, {
-      windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env
+    let proc;
+    try {
+      proc = spawn(this.mpvExe, args, {
+        windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env
+      });
+    } catch (err) {
+      // spawn 参数非法或立即抛错时，也必须按「进程启动失败」收尾，否则上层永远等不到回退。
+      this.proc = null;
+      setImmediate(() => {
+        this.emit('process-error', err);
+        this._finalizeExit(-1, null);
+      });
+      return;
+    }
+    this.proc = proc;
+    if (proc.stderr) {
+      proc.stderr.on('data', d => {
+        const text = d.toString().trim();
+        if (text) this.emit('log', text);
+      });
+    }
+    proc.on('error', err => {
+      this.emit('process-error', err);
+      // 可执行文件不存在/不是有效程序（ENOENT/EACCES/ENOEXEC）时 Node 只保证触发 error，
+      // 不一定再发 exit；若不主动收尾，上层不会触发渲染器/内核自动回退。
+      if (!proc.pid) this._finalizeExit(-1, null);
     });
-    this.proc.stderr.on('data', d => {
-      const text = d.toString().trim();
-      if (text) this.emit('log', text);
-    });
-    this.proc.on('error', err => this.emit('process-error', err));
-    this.proc.on('exit', (code, signal) => {
-      this.ready = false;
-      this.connected = false;
-      this.socket = null;
-      this._rejectPending(new Error('mpv 进程已退出'));
-      this.emit('exit', { code, signal, expected: this._closing });
-    });
+    proc.on('exit', (code, signal) => this._finalizeExit(code, signal));
     this._connectWithRetry(60, 100);
+  }
+
+  /** 统一收尾退出状态，保证 error 与 exit 双事件下只向上层通知一次。 */
+  _finalizeExit(code, signal) {
+    if (this._exitEmitted) return;
+    this._exitEmitted = true;
+    this.ready = false;
+    this.connected = false;
+    this.socket = null;
+    this.proc = null;
+    this._rejectPending(new Error('mpv 进程已退出'));
+    this.emit('exit', { code, signal, expected: this._closing });
   }
 
   /** 连接断开/进程退出时立即让所有等待中的 IPC 请求失败，避免调用方白等 10 秒超时。 */

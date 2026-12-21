@@ -73,8 +73,8 @@ async function connectTarget(match) {
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   return ws;
 }
-async function launch(appdata) {
-  const env = { ...process.env, APPDATA: appdata, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
+async function launch(appdata, extraEnv = {}) {
+  const env = { ...process.env, APPDATA: appdata, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1', ...extraEnv };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const child = spawn(path.join(ROOT, 'node_modules/electron/dist/electron.exe'),
     ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -107,6 +107,7 @@ const status = async ws => JSON.parse(await ev(ws, `window.mpvq.renderStatus().t
 
 (async () => {
   let app = null;
+  let app2 = null;
   let sws = null;
   try {
     const APPDATA = path.join(TMP, 'appdata');
@@ -227,11 +228,26 @@ func main() {
       stFallback.s.mode === 'configured' &&
       stFallback.p['time-pos'] >= Math.max(0.2, posBeforeFake - 1.5),
       JSON.stringify({ saveFake, posBeforeFake, stFallback }));
+
+    // 模拟 mpv 可执行文件根本无法 spawn（文件存在但不是有效 PE，例如被杀毒软件损坏/权限异常）。
+    // Node 只触发 error 不保证触发 exit；这里验证仍会走渲染器降级并重试，而不是界面永久卡死。
+    await closeApp(app); app = null;
+    const badExe = path.join(TMP, 'broken-mpv.exe');
+    fs.writeFileSync(badExe, 'this is not a valid PE executable', 'utf8');
+    app2 = await launch(APPDATA, { MPVQ_MPV_EXE: badExe });
+    const stSpawnFail = await waitFor(async () => {
+      const s = await status(app2.ws);
+      return s && s.mode === 'direct3d' && s.retries >= 3 && !s.ready ? s : null;
+    }, 15000);
+    check('mpv 可执行文件 spawn 失败时自动渲染器降级并重试，不会卡在配置模式',
+      !!stSpawnFail && stSpawnFail.mode === 'direct3d' && stSpawnFail.retries >= 3 && stSpawnFail.ready === false,
+      JSON.stringify(stSpawnFail));
   } catch (e) {
     check('验证脚本执行完成', false, e && e.stack || e);
   } finally {
     if (sws) { try { sws.close(); } catch (e) {} }
     try { await closeApp(app); } catch (e) {}
+    try { await closeApp(app2); } catch (e) {}
   }
   const passed = results.filter(r => r.ok).length;
   console.log(`\nResult: ${passed}/${results.length} passed`);

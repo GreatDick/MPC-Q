@@ -175,6 +175,9 @@ function downloadFile(url, dest, expectedSize, onProgress) {
           if (settled) { res.resume(); return; }
           const code = res.statusCode || 0;
           if (code >= 300 && code < 400 && res.headers.location) {
+            // 旧请求在 30s 后可能仍有超时/错误回调；不解除会让已重定向的新下载被旧请求的 error 误杀。
+            try { req.setTimeout(0); } catch (e) {}
+            req.removeListener('error', fail);
             res.resume();
             if (redirects >= MAX_REDIRECTS) return fail(new Error('下载地址重定向次数过多'));
             let next;

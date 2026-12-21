@@ -517,7 +517,8 @@ class PlayerController {
     this.audioOnly = false;
     this.state.playlist = [];
     this.state['media-title'] = '';
-    this.state.pause = true;
+    // 停止后进入待机状态，应立即显示播放三角；此前设为 true 会短暂显示暂停图标直到 playback-idle 到达。
+    this.state.pause = false;
     this.state['eof-reached'] = false;
     this.state.duration = 0;
     this.state['time-pos'] = 0;

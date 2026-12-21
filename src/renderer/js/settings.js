@@ -268,8 +268,11 @@ class SettingsPanel {
   }
 
   renderSection(name) {
-    if (name === 'advanced') return this.renderAdvanced();
-    if (name === 'about') return this.renderAbout();
+    // 每次切换/重渲染递增序号；异步页面（插件与配置、关于）加载完成时若序号已变化，
+    // 说明用户已切到别的页面，必须丢弃旧结果，不能用它覆盖当前页面的 DOM。
+    const seq = (this._renderSeq = (this._renderSeq || 0) + 1);
+    if (name === 'advanced') return this.renderAdvanced(seq);
+    if (name === 'about') return this.renderAbout(seq);
     const sec = SECTIONS[name];
     if (!sec) return;
     document.getElementById('settings-title').textContent = sec.title;
@@ -557,13 +560,21 @@ class SettingsPanel {
     };
   }
 
-  async renderAdvanced() {
+  async renderAdvanced(seq) {
     document.getElementById('settings-title').textContent = '插件与配置';
     // 已有草稿时先按草稿回填，避免修改脚本开关/目录后重新渲染把正在编辑的文本冲掉。
     const prevDraft = this.advDraft;
-    const [mpvConf, inputConf, scripts] = await Promise.all([
-      this.api.getMpvConf(), this.api.getInputConf(), this.api.listScripts()
-    ]);
+    let mpvConf, inputConf, scripts;
+    try {
+      [mpvConf, inputConf, scripts] = await Promise.all([
+        this.api.getMpvConf(), this.api.getInputConf(), this.api.listScripts()
+      ]);
+    } catch (e) {
+      if (seq !== this._renderSeq) return;
+      this.body.innerHTML = `<p class="section-desc">读取 mpv 配置失败：${escHtml((e && e.message) || e)}</p>`;
+      return;
+    }
+    if (seq !== this._renderSeq) return;
     const draft = prevDraft || Object.assign(this.makeAdvancedDraft(), { mpvConf, inputConf });
     draft.mpvConf = prevDraft ? prevDraft.mpvConf : mpvConf;
     draft.inputConf = prevDraft ? prevDraft.inputConf : inputConf;
@@ -626,7 +637,7 @@ class SettingsPanel {
       btn.addEventListener('click', async () => {
         this.captureAdvancedDraft();
         await this.api.toggleScript(btn.dataset.script);
-        this.renderAdvanced();
+        if (this.current === 'advanced') this.renderSection('advanced');
         this.player.showToast('已切换脚本开关，重启播放器后生效');
       });
     });
@@ -655,13 +666,21 @@ class SettingsPanel {
     bindDraft('#mpv-config-dir', 'mpvConfigDir');
   }
 
-  async renderAbout() {
+  async renderAbout(seq) {
     document.getElementById('settings-title').textContent = window.t('关于');
-    const v = await this.api.version();
+    let v;
+    try { v = await this.api.version(); }
+    catch (e) {
+      if (seq !== this._renderSeq) return;
+      this.body.innerHTML = `<p class="section-desc">读取版本信息失败：${escHtml((e && e.message) || e)}</p>`;
+      return;
+    }
     let mpvVersion = '未知';
     try { mpvVersion = await this.api.mpv('get_property', ['mpv-version']) || '未知'; } catch (e) {}
     let state = { info: null, lastResult: null, history: [] };
     try { state = await this.api.updateState(); } catch (e) {}
+    // mpv 状态查询最长可能等待 10 秒；期间用户若已切到其它设置页，这里必须放弃写入，避免覆盖当前页。
+    if (seq !== this._renderSeq) return;
     const history = Array.isArray(state.history) ? state.history : [];
     const historyHtml = history.length
       ? history.slice(0, 8).map(h => {
@@ -672,7 +691,7 @@ class SettingsPanel {
           const detail = ok
             ? window.t('已更新到') + ' ' + to + (h.files ? ' · ' + h.files + ' ' + window.t('个文件') : '')
             : window.t('更新失败') + (h.error ? ' · ' + h.error : '');
-          return `<div class="update-hist-row"><span class="hist-badge ${ok ? 'ok' : 'bad'}">${ok ? window.t('成功') : window.t('失败')}</span><span class="hist-versions">${from} → ${to}</span><span class="hist-detail">${detail}</span><time>${when}</time></div>`;
+          return `<div class="update-hist-row"><span class="hist-badge ${ok ? 'ok' : 'bad'}">${ok ? window.t('成功') : window.t('失败')}</span><span class="hist-versions">${escHtml(from)} → ${escHtml(to)}</span><span class="hist-detail">${escHtml(detail)}</span><time>${escHtml(when)}</time></div>`;
         }).join('')
       : `<div class="update-hist-empty">${window.t('暂无更新记录')}</div>`;
     this.body.innerHTML = `
@@ -680,15 +699,15 @@ class SettingsPanel {
         <h2>MPV-Q</h2>
         <p class="about-sub">基于 mpv 的现代播放器</p>
         <div class="about-info">
-          <span>${window.t('应用版本')}</span><strong>v${v.app}</strong>
-          <span>${window.t('mpv 版本')}</span><strong>${typeof mpvVersion === 'string' ? mpvVersion : 'mpv 0.42.0'}</strong>
-          <span>Electron</span><strong>${v.electron}</strong>
-          <span>${window.t('架构')}</span><strong>${v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
+          <span>${window.t('应用版本')}</span><strong>v${escHtml(v && v.app)}</strong>
+          <span>${window.t('mpv 版本')}</span><strong>${escHtml(typeof mpvVersion === 'string' ? mpvVersion : 'mpv 0.42.0')}</strong>
+          <span>Electron</span><strong>${escHtml(v && v.electron)}</strong>
+          <span>${window.t('架构')}</span><strong>${v && v.arch === 'ia32' ? 'x86 (32 位)' : 'x64 (64 位)'}</strong>
         </div>
         <div class="update-card" id="update-card">
           <div class="update-head">
             <span>${window.t('自动更新')}</span>
-            <strong id="update-version">${window.t('当前版本')} v${v.app}</strong>
+            <strong id="update-version">${window.t('当前版本')} v${escHtml(v && v.app)}</strong>
           </div>
           <div class="update-status" id="update-status">${window.t('尚未检查更新')}</div>
           <div class="update-progress hidden" id="update-progress"><div class="update-progress-bar" id="update-progress-bar"></div></div>

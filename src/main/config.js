@@ -611,17 +611,23 @@ class ConfigManager {
     }
   }
 
-  save(settings) {
-    if (settings) this.settings = sanitizeSettings(deepMerge(this.settings, settings));
+  _persist(next) {
     ensureDir(DATA_DIR);
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(this.settings, null, 2), 'utf8');
+    // 先落盘成功再替换内存状态：写文件失败（只读/磁盘满）时内存不能提前变成未保存的新配置。
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf8');
+    this.settings = next;
     this.ensureStructure();
     return this.settings;
   }
 
+  save(settings) {
+    // 在副本上合并，避免 deepMerge 先改掉 this.settings，导致写盘失败时内存配置已被污染。
+    const next = settings ? sanitizeSettings(deepMerge(cloneJson(this.settings), settings)) : this.settings;
+    return this._persist(next);
+  }
+
   reset() {
-    this.settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-    return this.save();
+    return this._persist(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)));
   }
 
   get(key) { return key ? this.settings[key] : this.settings; }

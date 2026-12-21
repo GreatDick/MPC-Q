@@ -318,6 +318,9 @@
       if (type === 'available' && data && data.available) {
         latest = data;
         textEl.textContent = (window.t ? window.t('发现新版本') : '发现新版本') + ' v' + data.version;
+        // 上次更新成功/失败的提示会把按钮隐藏；之后再次检查发现新版本时必须恢复按钮，
+        // 否则提示条只显示文字却没有可点击的入口。
+        btn.classList.remove('hidden');
         banner.classList.remove('hidden');
       } else if (type === 'success') {
         textEl.textContent = window.t ? window.t('已更新到') + ' v' + (data && data.version || '') : '更新完成';
@@ -334,6 +337,7 @@
       if (state && state.info && state.info.available) {
         latest = state.info;
         textEl.textContent = (window.t ? window.t('发现新版本') : '发现新版本') + ' v' + state.info.version;
+        btn.classList.remove('hidden');
         banner.classList.remove('hidden');
       }
     }).catch(() => {});

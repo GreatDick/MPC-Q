@@ -232,7 +232,12 @@ function createWindow() {
   mainWindow.on('leave-full-screen', () => { scheduleLayout(); notifyUI('fullscreen-changed', false); });
   mainWindow.on('close', event => {
     if (config.get('general').rememberWindow && !mainWindow.isFullScreen() && !mainWindow.isMaximized()) {
-      config.save({ general: { windowBounds: safeWindowBounds(mainWindow.getBounds()) } });
+      try {
+        config.save({ general: { windowBounds: safeWindowBounds(mainWindow.getBounds()) } });
+      } catch (e) {
+        // 配置只读/磁盘写满时保存窗口位置失败不能阻断关闭流程，否则用户无法退出程序。
+        console.error('[window-bounds] save failed:', (e && e.message) || e || '');
+      }
     }
     // 主窗口关闭时一并关闭子窗口（设置 / 网络地址）；否则它们会让应用残留在后台不退出。
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
@@ -1081,7 +1086,11 @@ function bindMpvEvents(controller) {
       .catch(() => {});
   });
   controller.on('log', text => { if (isDev) console.log('[mpv]', text); });
-  controller.on('process-error', err => { if (controller === mpv) dialog.showErrorBox('mpv 启动失败', err.message); });
+  // 启动失败（spawn error）会紧跟合成的 exit 进入自动回退/重试流程，这里只记录日志，
+  // 不再弹同步模态错误框阻塞主进程（否则降级要等用户手动关掉弹窗才会发生）。
+  controller.on('process-error', err => {
+    if (controller === mpv) console.error('[mpv process-error]', (err && err.message) || err || '');
+  });
   controller.on('exit', ({ expected }) => {
     if (controller !== mpv) return;
     if (!expected) handleUnexpectedMpvExit(controller);
@@ -2977,9 +2986,12 @@ app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) creat
 // 退出前先让 mpv 把播放位置写进 watch_later，再真正退出应用。
 // 用 app.exit() 收尾避免再次触发 before-quit 形成循环。
 app.on('before-quit', event => {
-  if (quitting) return;
+  // 第一次退出已进入异步收尾（等 mpv 写续播记录）时，期间再次触发的退出请求必须继续拦住，
+  // 否则 Electron 会立刻硬退出，跳过续播保存、子进程回收和更新 helper 拉起。
+  if (quitting) { event.preventDefault(); return; }
   const remember = !skipQuitSave && (config ? config.get('playback').rememberPos !== false : true);
-  if (!mpv || !mpv.proc || mpv.proc.exitCode !== null || !mpv.connected) {
+  const mpvProcessAlive = !!(mpv && mpv.proc && mpv.proc.exitCode === null);
+  if (!mpvProcessAlive) {
     if (videoContainer) videoContainer.destroy();
     nas.closeProxy();
     launchUpdateHelper();
@@ -2987,6 +2999,8 @@ app.on('before-quit', event => {
   }
   event.preventDefault();
   quitting = true;
+  // 即使 IPC 尚未连接成功（刚启动/连接重试中），只要 mpv 进程还活着也要走 quit() 将其回收，
+  // 不能直接放行退出而留下孤儿进程（会占着窗口/文件，甚至阻塞更新 helper 替换文件）。
   const finishQuit = () => mpv.quit(remember).finally(() => {
     if (videoContainer) videoContainer.destroy();
     nas.closeProxy();

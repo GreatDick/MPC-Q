@@ -217,6 +217,33 @@ async function targetOf(predicate, timeout = 12000) {
     check('切回中文后配置还原', backState.lang === 'zh-CN', JSON.stringify(backState) + ' dd=' + ddValue);
     check('切回中文后界面还原', backState.title === '设置 (Ctrl+,)', JSON.stringify(backState) + ' dd=' + ddValue);
 
+    // 5b. 异步页面（插件与配置 / 关于）加载较慢时，用户快速切回常规页，旧响应不能覆盖当前页面
+    const race = await jev(wsS, 280, `(async()=>{
+      const p = window.__mpvqSettings;
+      const origRead = p.api.getMpvConf;
+      const origVersion = p.api.version;
+      try {
+        p.api.getMpvConf = () => new Promise(r => setTimeout(() => r('STALE_MPV_CONF'), 260));
+        p.api.version = () => new Promise(r => setTimeout(() => r({app:'9.9.9', electron:'x', arch:'x64'}), 260));
+        p.current = 'advanced'; p.renderSection('advanced');
+        p.current = 'about'; p.renderSection('about');
+        p.current = 'general'; p.renderSection('general');
+        await new Promise(r => setTimeout(r, 450));
+        return JSON.stringify({
+          title: document.getElementById('settings-title').textContent,
+          current: p.current,
+          hasGeneral: !!document.querySelector('[data-key="general.autoCheckUpdate"]'),
+          hasAdvanced: !!document.querySelector('#mpv-conf'),
+          hasAbout: !!document.querySelector('.about-info'),
+          advDraft: p.advDraft
+        });
+      } finally { p.api.getMpvConf = origRead; p.api.version = origVersion; }
+    })()`);
+    check('异步设置页加载期间切回常规页不会被旧响应覆盖',
+      race.current === 'general' && race.title === '常规' && race.hasGeneral === true &&
+      race.hasAdvanced === false && race.hasAbout === false && race.advDraft === null,
+      JSON.stringify(race));
+
     await ev(wsM, 270, `window.mpvq.settingsClose(); true`);
     await sleep(300);
     const passed = results.filter(r => r.ok).length;

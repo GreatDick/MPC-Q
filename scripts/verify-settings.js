@@ -275,6 +275,23 @@ const props = async (ws, names) => jev(ws,
     check('修改为新的无效截图目录仍会被拒绝',
       rejectParsed.ok === false && /截图目录/.test(rejectParsed.e || ''), rejectChanged);
 
+    // 10. 配置文件只读/写入失败时：保存必须报错，且内存配置不能提前变成未落盘的新值
+    const stFile = settingsPath();
+    fs.chmodSync(stFile, 0o444);
+    let failSave = '', memAfterFail = '';
+    try {
+      failSave = await ev(app.ws,
+        `window.mpvq.setSettings({playback:{defaultVolume:47}}).then(s=>JSON.stringify({ok:true,v:s.playback.defaultVolume})).catch(e=>JSON.stringify({ok:false}))`);
+      memAfterFail = await ev(app.ws, `window.mpvq.getSettings().then(s=>JSON.stringify({ok:true,v:s.playback.defaultVolume}))`);
+    } finally {
+      try { fs.chmodSync(stFile, 0o666); } catch (e) { /* 恢复可写，供后续清理/恢复备份 */ }
+    }
+    const failParsed = JSON.parse(failSave || '{}');
+    const memParsed = JSON.parse(memAfterFail || '{}');
+    check('设置文件写入失败时保存报错且内存配置不被污染',
+      failParsed.ok === false && memParsed.ok === true && memParsed.v === 41,
+      `save=${failSave} mem=${memAfterFail}`);
+
     await closeApp(app.child);
     app = null;
   } catch (e) {

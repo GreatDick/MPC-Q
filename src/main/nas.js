@@ -669,7 +669,8 @@ function closeProxy() {
 async function proxyUrlFor(conn, relPath) {
   const port = await ensureProxy();
   const segs = splitRel(relPath).map(encodeURIComponent);
-  return `http://127.0.0.1:${port}/dav/${PROXY_TOKEN}/${conn.id}/${segs.join('/')}`;
+  // 连接 ID 可能来自旧配置/手工配置，含特殊字符时必须编码，否则代理路径解析与最近记录都会错位。
+  return `http://127.0.0.1:${port}/dav/${PROXY_TOKEN}/${encodeURIComponent(conn.id)}/${segs.join('/')}`;
 }
 
 function isNasProxyUrl(value) {
@@ -697,7 +698,9 @@ async function handleProxyRequest(req, res) {
     try { u = new URL(req.url, 'http://127.0.0.1'); } catch (e) { return fail(400, 'Bad Request'); }
     const parts = u.pathname.split('/');
     if (parts[1] !== 'dav' || parts[2] !== PROXY_TOKEN) return fail(403, 'Forbidden');
-    const connId = parts[3] || '';
+    const connIdRaw = parts[3] || '';
+    let connId;
+    try { connId = decodeURIComponent(connIdRaw); } catch (e) { return fail(400, 'Bad Path'); }
     const segs = [];
     for (const raw of parts.slice(4)) {
       if (!raw) continue;
