@@ -9,7 +9,7 @@
 
 > 完整版本记录与每轮改动见 [CHANGELOG.md](CHANGELOG.md)。
 
-> **从旧版 MPC-Q 升级**：v1.16.0 起项目更名为 **MPV-Q**。首次启动会自动把 `%APPDATA%\MPC-Q`（或更早的 `Aurora Player`）配置目录迁移到 `%APPDATA%\MPV-Q`，保留设置、NAS 连接、最近播放与续播记录；旧的 `mpcq_bridge.lua` 会清理，网络存储稳定引用自动改为 `mpvq-nas://`。由于主程序名由 `MPC-Q.exe` 变为 `MPV-Q.exe`，旧版无法通过 OTA 跨名称自动更新，请手动下载一次最新的 `MPV-Q-1.16.1-win-x64.zip`（或当前更新版本）覆盖原目录，之后自动更新恢复正常。
+> **从旧版 MPC-Q 升级**：v1.16.0 起项目更名为 **MPV-Q**。首次启动会自动把 `%APPDATA%\MPC-Q`（或更早的 `Aurora Player`）配置目录迁移到 `%APPDATA%\MPV-Q`，保留设置、NAS 连接、最近播放与续播记录；旧的 `mpcq_bridge.lua` 会清理，网络存储稳定引用自动改为 `mpvq-nas://`。由于主程序名由 `MPC-Q.exe` 变为 `MPV-Q.exe`，旧版无法通过 OTA 跨名称自动更新，请手动下载一次最新的 `MPV-Q-1.16.2-win-x64.zip`（或当前更新版本）覆盖原目录，之后自动更新恢复正常。
 
 ## 核心特性
 
@@ -269,3 +269,4 @@ node scripts/verify-play-interactions.js  # 播放区交互回归（7 项，含 
 ```
 
 这些脚本会实际启动应用或 mpv 并读取真实状态。`verify-all.js` / `diag-real.js` / `diag-drop-html.js` 使用真实 OS 鼠标事件与 Chromium 原生拖放事件，**不调用任何模拟业务回调**——早期版本的 `e2e-fixes.js` 用直接调用 JS 回调的方式自证通过，无法反映真实用户操作路径，已不再作为验收依据。
+

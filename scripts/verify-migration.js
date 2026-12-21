@@ -207,6 +207,37 @@ try {
       ok(/^ass_b1=/m.test(stats), '新配色缺少 ass_b1');
     });
   }
+
+  // ---------- 场景 7：MPC-Q 只是空壳/缓存时，仍优先迁移 Aurora Player 的 settings.json ----------
+  {
+    const appdata = path.join(ROOT, 'case7');
+    write(path.join(appdata, 'MPC-Q', 'Cache', 'data.bin'), 'cache');
+    write(path.join(appdata, 'Aurora Player', 'settings.json'), JSON.stringify({
+      video: { vo: 'gpu' }, playback: { recentFiles: ['C:\\aurora.mp4'] }
+    }));
+    const out = runApp(appdata);
+    check('MPC-Q 目录无 settings 且 Aurora 有设置：优先迁移带设置的旧目录', () => {
+      eq(out.settings.video.vo, 'gpu', 'Aurora 设置未迁移');
+      eq(out.settings.playback.recentFiles, ['C:\\aurora.mp4'], 'Aurora 最近播放未迁移');
+    });
+  }
+
+  // ---------- 场景 8：新版目录已预建时，合并多个旧品牌目录不因第一个无设置的目录提前结束 ----------
+  {
+    const appdata = path.join(ROOT, 'case8');
+    write(path.join(appdata, 'MPC-Q', 'Cache', 'data.bin'), 'cache');
+    write(path.join(appdata, 'Aurora Player', 'settings.json'), JSON.stringify({
+      video: { vo: 'gpu' }, advanced: { screenshotDir: path.join(os.homedir(), 'Pictures', 'Aurora Player') }
+    }));
+    write(path.join(appdata, 'MPV-Q', 'Local State'), 'new-local-state');
+    const out = runApp(appdata);
+    check('预建 MPV-Q + 多个旧品牌目录：优先合并含 settings 的目录并保留新目录文件', () => {
+      eq(out.settings.video.vo, 'gpu', '应合并 Aurora 的设置');
+      eq(out.settings.advanced.screenshotDir, NEW_SHOT, 'Aurora 旧默认截图目录应迁移');
+      eq(read(path.join(appdata, 'MPV-Q', 'Local State')), 'new-local-state', '新版已有文件被覆盖');
+      ok(fs.existsSync(path.join(appdata, 'MPV-Q', 'Cache', 'data.bin')), '其它旧目录的缓存未合并');
+    });
+  }
 } finally {
   try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch (e) {}
 }

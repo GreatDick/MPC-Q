@@ -416,6 +416,7 @@ const EN = {
   '文件夹为空': 'Folder is empty',
   '此文件夹没有可播放的音视频文件': 'No playable media in this folder',
   '保存失败': 'Save failed',
+  '删除失败': 'Delete failed',
   '播放失败': 'Playback failed',
   '加载失败': 'Load failed',
   'SMB': 'SMB',

@@ -457,7 +457,7 @@
         render();
       }
     } else {
-      f.msg = tr((r && r.error) || '保存失败');
+      f.msg = tr((r && r.error) || '删除失败');
       f.msgType = 'err';
       render();
     }

@@ -15,30 +15,35 @@ const LEGACY_DATA_DIRS = [
 function dirHasEntries(dir) {
   try { return fs.existsSync(dir) && fs.readdirSync(dir).length > 0; } catch (e) { return false; }
 }
+function legacyDirHasSettings(dir) {
+  try { return fs.existsSync(path.join(dir, 'settings.json')); } catch (e) { return false; }
+}
 
+// 迁移旧品牌数据时优先选择真正带 settings.json 的目录；若新旧目录都只残留空壳/缓存，
+// 后续再合并其它旧目录时也不能因为第一个目录复制成功就提前停下，避免漏掉另一个旧品牌里的设置。
 if (!fs.existsSync(DATA_DIR)) {
-  for (const legacyDir of LEGACY_DATA_DIRS) {
-    if (!fs.existsSync(legacyDir)) continue;
+  const candidates = LEGACY_DATA_DIRS.filter(d => fs.existsSync(d))
+    .sort((a, b) => Number(legacyDirHasSettings(b)) - Number(legacyDirHasSettings(a)) ||
+      Number(dirHasEntries(b)) - Number(dirHasEntries(a)));
+  if (candidates.length) {
     try {
-      fs.renameSync(legacyDir, DATA_DIR);
-      break;
+      fs.renameSync(candidates[0], DATA_DIR);
     } catch (e) {
       // 跨卷或旧目录被占用时退化为递归复制，保证设置不丢。
-      try {
-        fs.cpSync(legacyDir, DATA_DIR, { recursive: true, errorOnExist: false, force: false });
-        break;
-      } catch (e2) { /* 只读目录时跳过 */ }
+      try { fs.cpSync(candidates[0], DATA_DIR, { recursive: true, errorOnExist: false, force: false }); } catch (e2) {}
     }
   }
-} else if (!fs.existsSync(path.join(DATA_DIR, 'settings.json'))) {
+}
+if (fs.existsSync(DATA_DIR) && !fs.existsSync(path.join(DATA_DIR, 'settings.json'))) {
   // 新版目录已被提前创建但还没有设置文件（例如 Electron 首次启动预建 userData 或上次迁移中断），
-  // 此时仍应把旧目录里缺失的文件合并进来；force:false 保证不覆盖新目录已有内容。
-  for (const legacyDir of LEGACY_DATA_DIRS) {
-    if (!dirHasEntries(legacyDir)) continue;
+  // 此时仍应把旧目录里缺失的文件合并进来；带 settings.json 的目录优先，force:false 保证不覆盖新目录已有内容。
+  const candidates = LEGACY_DATA_DIRS.filter(dirHasEntries)
+    .sort((a, b) => Number(legacyDirHasSettings(b)) - Number(legacyDirHasSettings(a)));
+  for (const legacyDir of candidates) {
+    if (!fs.existsSync(legacyDir)) continue;
     try {
       fs.cpSync(legacyDir, DATA_DIR, { recursive: true, errorOnExist: false, force: false });
-      break;
-    } catch (e) { /* 只读目录时跳过 */ }
+    } catch (e) { /* 只读目录时跳过，继续尝试其余旧目录 */ }
   }
 }
 const MPV_CONFIG_DIR = path.join(DATA_DIR, 'mpv');

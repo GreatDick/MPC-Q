@@ -240,6 +240,9 @@ class PlayerController {
     } else if (type === 'playlist-changed') {
       if (Array.isArray(data)) this.state.playlist = data;
       this.onPlaylistChange && this.onPlaylistChange(this.state.playlist);
+    } else if (type === 'playback-idle') {
+      // 播放列表里的当前项（最后一项）被移除后 mpv 进入空闲；这里与主动停止一样回到待机界面。
+      this.enterIdleState(true);
     } else if (type === 'mpv-exited') {
       this.mediaLoaded = false;
       this.audioOnly = false;
@@ -312,7 +315,9 @@ class PlayerController {
     this.renderAbMarkers(dur);
 
     const isPaused = !!s.pause;
-    const idle = !!s['core-idle'] || !this.mediaLoaded;
+    // mpv 的 core-idle 在「已暂停」时同样为 true，不能直接当作「没有媒体」；
+    // 已加载且暂停应显示「已暂停」，否则此前暂停时状态栏总是误显示「就绪」。
+    const idle = !this.mediaLoaded || (!!s['core-idle'] && !isPaused);
     const showPlayIcon = isPaused || idle;
     const stateText = atEnd ? '已播完' : (idle ? '就绪' : (isPaused ? '已暂停' : '播放中'));
     this.el.playIcon.classList.toggle('hidden', !showPlayIcon);
@@ -468,6 +473,36 @@ class PlayerController {
   }
 
   toggleMute() { this.api.mpv('cycle', ['mute']); }
+
+  /** 回到「未加载媒体」的待机状态；notifyPlaylist 为真时同步清空播放列表面板。 */
+  enterIdleState(notifyPlaylist) {
+    this.cancelEndTimer();
+    this.ended = false;
+    this.mediaLoaded = false;
+    this.audioOnly = false;
+    if (notifyPlaylist) {
+      this.state.playlist = [];
+      this.state['playlist-pos'] = -1;
+      this.onPlaylistChange && this.onPlaylistChange([]);
+    }
+    this.state['media-title'] = '';
+    this.state.pause = false;
+    this.state['eof-reached'] = false;
+    this.state.duration = 0;
+    this.state['time-pos'] = 0;
+    this.state['demuxer-cache-time'] = 0;
+    this.state['ab-loop-a'] = 'no';
+    this.state['ab-loop-b'] = 'no';
+    this.state.chapters = [];
+    this.state.chapter = -1;
+    this.state['track-list'] = [];
+    this.state['video-params'] = {};
+    this.state['audio-params'] = {};
+    this.state['container-fps'] = 0;
+    this.el.centerHint.classList.remove('dim');
+    this.applyVisibility();
+    this.render();
+  }
 
   stop() {
     this.cancelEndTimer();

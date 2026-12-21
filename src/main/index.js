@@ -31,6 +31,7 @@ let lastPlaylistStepAction = null; // 最近一次上一项/下一项的来源�
 let lastNetworkAction = null; // 最近一次网络地址播放，供端到端验收读取
 let updateInfo = null; // 最近一次检测到的更新信息
 let updateBusy = false; // 更新下载/解压是否进行中
+let updatePreparing = false; // 正在检查/准备更新（在 updateBusy 置位前防止并发双击重复准备）
 let lastContextMenuAt = 0; // 右键菜单去重时间戳（mpv 脚本与 Win32 轮询可能同时上报）
 let quitting = false;
 let appliedSnapshot = null; // 上一次成功应用到 mpv 的设置快照，用于只应用发生变化的项
@@ -841,7 +842,35 @@ function parseHeaderFields(text) {
     .filter(s => s && !/^#/.test(s) && /^[^:\s]+:\s*\S/.test(s));
 }
 
+function scheduleMpvIdleCheck(controller) {
+  setTimeout(async () => {
+    if (controller !== mpv || !controller.ready || !controller.connected) return;
+    try {
+      const [pos, idle] = await Promise.all([
+        controller.getProperty('playlist-pos').catch(() => null),
+        controller.getProperty('core-idle').catch(() => null)
+      ]);
+      if (controller !== mpv || !controller.ready) return;
+      if (idle !== true || Number(pos) >= 0) return;
+      fileLoading = false;
+      currentFile = '';
+      lastPlaybackPos = 0;
+      lastPlaybackPaused = false;
+      lastVfFps = null;
+      autoNextPaths = new Set();
+      autoNextTriggered = false;
+      autoNextToken++;
+      pendingSeekAfterLoad = null;
+      pendingAttach = null;
+      notifyUI('playback-idle', null);
+    } catch (e) { /* mpv 又切到新文件或已退出时忽略 */ }
+  }, 200);
+}
+
 function bindMpvEvents(controller) {
+  controller.on('callback-error', err => {
+    if (isDev) console.warn('[mpv callback]', err && err.message ? err.message : err);
+  });
   const watched = [
     'time-pos', 'duration', 'pause', 'volume', 'mute', 'media-title', 'playlist',
     'eof-reached', 'playlist-pos', 'fullscreen', 'speed', 'track-list', 'metadata', 'playback-time',
@@ -1028,6 +1057,10 @@ function bindMpvEvents(controller) {
     if (data && data.reason !== 'redirect' && !data.next) fileLoading = false;
     notifyUI('file-ended', data);
     if (data && data.reason === 'eof') scheduleAutoNext();
+    // 从播放列表移除当前项（尤其是最后一项）时，mpv 只发 end-file(停止) 而不会发 file-loaded/error；
+    // 延迟确认确实处于「无播放项且核心空闲」后通知界面回待机并清掉残留 currentFile，
+    // 避免界面停在旧标题/黑屏视频窗，以及关闭时用失效 currentFile 误清续播记录。
+    if (data && (data.reason === 'stop' || data.reason === 'quit')) scheduleMpvIdleCheck(controller);
   });
   // playlist 事件只带事件本身，重新读取列表后把完整内容交给渲染层，避免界面拿到 null 或旧数据。
   controller.on('playlist', () => {
@@ -1492,8 +1525,9 @@ async function applyFiltersToMpv(external, audio, video, amdOpts, options = {}) 
     }
     const vfKey = JSON.stringify(vParts);
     let needApply = vfKey !== managedFilterState.vfKey;
-    if (!needApply && (vParts.some(isAmfFrcSpec) || vParts.some(isD3d11FormatSpec) || /amf_frc/i.test(managedFilterState.vfKey || ''))) {
-      // 键没变也要核对 mpv 实际链：旧版本可能遗留了重复的 amf_frc，发现后立即自愈重建。
+    if (!needApply) {
+      // 键没变也要核对 mpv 实际链：之前失败清理遗留的受管标签（amf_frc/format=d3d11）或重复 amf_frc，
+      // 即使当前配置已不再包含它们也必须发现并重建，避免旧标签长期残留。
       needApply = await vfChainNeedsRepair(vParts);
     }
     if (needApply) {
@@ -1732,7 +1766,7 @@ function updateState() {
   return {
     current: app.getVersion(),
     arch: process.arch,
-    busy: updateBusy,
+    busy: updateBusy || updatePreparing,
     info: updateInfo,
     lastResult: last && last.phase ? last : null,
     history: updater.readHistory()
@@ -1741,25 +1775,30 @@ function updateState() {
 
 /** 下载并解压更新包到暂存目录，返回是否就绪。 */
 async function prepareUpdate() {
-  if (updateBusy) return { ok: false, error: '更新正在进行中' };
-  const info = updateInfo || await checkForUpdates(true);
-  if (!info || !info.available || !info.asset) return { ok: false, error: '当前已是最新版本' };
-  updateBusy = true;
-  notifyUpdate('progress', { phase: 'prepare', percent: 0 });
+  if (updateBusy || updatePreparing) return { ok: false, error: '更新正在进行中' };
+  updatePreparing = true;
   try {
-    const dir = await updater.prepare(info.version, info.asset, process.arch, p => notifyUpdate('progress', p));
-    updateBusy = false;
-    updater.writeStatus({ phase: 'staged', version: info.version, staging: dir });
-    notifyUpdate('ready', { version: info.version });
-    return { ok: true, version: info.version };
-  } catch (e) {
-    updateBusy = false;
-    const err = e && e.message ? e.message : String(e);
-    // 失败后清理半成品暂存目录与旧状态，避免退出时误把不完整目录当成待安装更新。
-    try { fs.rmSync(updater.stagingDir(info.version, process.arch), { recursive: true, force: true }); } catch (e2) {}
-    updater.clearStatus();
-    notifyUpdate('error', { error: err });
-    return { ok: false, error: err };
+    const info = updateInfo || await checkForUpdates(true);
+    if (!info || !info.available || !info.asset) return { ok: false, error: '当前已是最新版本' };
+    updateBusy = true;
+    notifyUpdate('progress', { phase: 'prepare', percent: 0 });
+    try {
+      const dir = await updater.prepare(info.version, info.asset, process.arch, p => notifyUpdate('progress', p));
+      updateBusy = false;
+      updater.writeStatus({ phase: 'staged', version: info.version, staging: dir });
+      notifyUpdate('ready', { version: info.version });
+      return { ok: true, version: info.version };
+    } catch (e) {
+      updateBusy = false;
+      const err = e && e.message ? e.message : String(e);
+      // 失败后清理半成品暂存目录与旧状态，避免退出时误把不完整目录当成待安装更新。
+      try { fs.rmSync(updater.stagingDir(info.version, process.arch), { recursive: true, force: true }); } catch (e2) {}
+      updater.clearStatus();
+      notifyUpdate('error', { error: err });
+      return { ok: false, error: err };
+    }
+  } finally {
+    updatePreparing = false;
   }
 }
 
@@ -2246,7 +2285,7 @@ async function clearPlayback() {
   lastPlaybackPaused = false;
   suppressResumeRewind = false;
   const fileAtStop = currentFile;
-  if (mpv && mpv.ready && config.get('playback').rememberPos) {
+  if (mpv && mpv.ready && config.get('playback').rememberPos !== false) {
     try { await mpv.savePosition(); } catch (e) { /* 无文件时忽略 */ }
     try { await saveNasResumePosition(fileAtStop); } catch (e) { /* 忽略 */ }
   }

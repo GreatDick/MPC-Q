@@ -110,13 +110,15 @@ async function launch(exe, cwd) {
   delete env.NODE_OPTIONS;
   for (let i = 0; i < 12; i++) {
     let failed = false;
+    let exited = false;
     try {
       const child = spawn(exe, [], { cwd, detached: true, stdio: 'ignore', env });
       child.on('error', () => { failed = true; });
+      child.once('exit', () => { exited = true; });
       child.unref();
     } catch (e) { failed = true; }
     await sleep(350);
-    if (!failed) return true;
+    if (!failed && !exited) return true;
   }
   return false;
 }
@@ -151,7 +153,7 @@ async function main() {
   const exe = path.join(appDir, exeName || 'MPV-Q.exe');
   const files = walk(stagingDir, stagingDir).filter(f => !f.split(path.sep).includes('_backup') &&
     path.basename(f) !== '.mpvq-ready' &&
-    !/(^|\/)MPV-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/i.test(f));
+    !/^MPV-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/i.test(path.basename(f)));
   if (!files.includes(exeName || 'MPV-Q.exe')) {
     writeStatus({ phase: 'failed', error: '更新包不完整：缺少主程序' });
     await launch(exe, appDir);
@@ -195,9 +197,29 @@ async function main() {
     const msg = '替换文件失败：' + (e && e.message ? e.message : String(e));
     writeStatus({ phase: 'failed', error: msg });
   }
-  if (!failure) writeStatus({ phase: 'success', files: files.length });
+  if (!failure) {
+    writeStatus({ phase: 'success', files: files.length });
+    // 从旧品牌（MPC-Q / Aurora Player）手动覆盖升级时，安装目录里可能残留旧主程序；
+    // 删除它们，避免旧快捷方式仍启动旧版本。失败不影响更新结果。
+    const currentExeName = String(exeName || 'MPV-Q.exe').toLowerCase();
+    for (const legacyName of ['MPC-Q.exe', 'Aurora Player.exe', 'aurora-player.exe']) {
+      if (legacyName.toLowerCase() === currentExeName) continue;
+      const legacyExe = path.join(appDir, legacyName);
+      try {
+        if (fs.existsSync(legacyExe)) await retry(() => fs.unlinkSync(legacyExe), 6, 200);
+      } catch (e) { /* 旧主程序清理失败不影响新版本启动 */ }
+    }
+  }
   // 无论成功还是失败回滚，都重新拉起播放器：成功进入新版本，失败回到旧版本并显示错误提示。
   await launch(exe, appDir);
 }
 
-main().catch(e => writeStatus({ phase: 'failed', error: String(e && e.stack ? e.stack : e) })).finally(scheduleSelfCleanup);
+async function failSafe(e) {
+  writeStatus({ phase: 'failed', error: String(e && e.stack ? e.stack : e) });
+  // 即使替换流程在预期分支之外抛错（例如暂存目录被删导致 walk 失败），也必须把旧版本重新拉起来。
+  if (appDir) {
+    try { await launch(path.join(appDir, exeName || 'MPV-Q.exe'), appDir); } catch (_) { /* ignore */ }
+  }
+}
+
+main().catch(failSafe).finally(scheduleSelfCleanup);

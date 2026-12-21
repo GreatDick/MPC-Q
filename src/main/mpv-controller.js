@@ -46,6 +46,14 @@ function normalizeMediaSource(raw) {
   // Windows 绝对路径 / UNC 路径原样保留，避免被当成协议。
   if (/^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value)) return value;
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    // 相对本地路径（如命令行传入 `videos/a.mp4` 或 `a.mp4`）按当前目录解析，
+    // 否则会被当成裸域名补成 https://a.mp4 或直接判为无效地址。
+    try {
+      if (fs.existsSync(value) && fs.statSync(value).isFile()) {
+        const local = path.resolve(value);
+        if (SUPPORTED_MEDIA.test(path.extname(local))) return local;
+      }
+    } catch (e) { /* 不存在或无权限时继续按网络地址推断 */ }
     value = normalizeBareSource(value);
     if (!value) return '';
   }
@@ -206,8 +214,12 @@ class MpvController extends EventEmitter {
     }
     if (msg.event === 'property-change') {
       const cbs = this.observed.get(msg.name);
-      if (cbs) for (const cb of cbs) cb(msg.data);
-      this.emit('property:' + msg.name, msg.data);
+      if (cbs) {
+        for (const cb of cbs) {
+          try { cb(msg.data); } catch (err) { this.emit('callback-error', err); }
+        }
+      }
+      try { this.emit('property:' + msg.name, msg.data); } catch (err) { this.emit('callback-error', err); }
       return;
     }
     if (msg.event === 'start-file') {
@@ -215,8 +227,10 @@ class MpvController extends EventEmitter {
       this._eofWatchCleared = false;
     }
     if (msg.event) {
-      this.emit(msg.event, msg);
-      if (msg.event === 'end-file') this.emit('file-ended', msg);
+      try {
+        this.emit(msg.event, msg);
+        if (msg.event === 'end-file') this.emit('file-ended', msg);
+      } catch (err) { this.emit('callback-error', err); }
     }
   }
 

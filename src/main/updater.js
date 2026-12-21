@@ -35,27 +35,41 @@ function apiBase() {
   return process.env.MPVQ_UPDATE_API_BASE || DEFAULT_API_BASE;
 }
 
+/** 把重定向 Location（可能是相对地址）解析成绝对 http(s) 地址。 */
+function resolveHttpUrl(location, baseUrl) {
+  let next;
+  try { next = new URL(String(location), baseUrl); } catch (e) { throw new Error('重定向地址无效'); }
+  if (next.protocol !== 'http:' && next.protocol !== 'https:') throw new Error('仅支持 http/https 地址');
+  return next.toString();
+}
+
 function request(url, opts = {}, redirects = 0) {
   return new Promise((resolve, reject) => {
     let parsed;
     try { parsed = new URL(url); } catch (e) { return reject(new Error('无效的更新地址')); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return reject(new Error('无效的更新地址'));
     const mod = parsed.protocol === 'https:' ? https : http;
-    const req = mod.request(url, {
-      method: opts.method || 'GET',
-      headers: Object.assign({ 'User-Agent': 'MPV-Q-Updater', 'Accept': 'application/vnd.github+json' }, opts.headers || {})
-    }, res => {
-      const code = res.statusCode || 0;
-      if (code >= 300 && code < 400 && res.headers.location) {
-        res.resume();
-        if (redirects >= MAX_REDIRECTS) return reject(new Error('更新地址重定向次数过多'));
-        return resolve(request(res.headers.location, opts, redirects + 1));
-      }
-      if (code < 200 || code >= 300) {
-        res.resume();
-        return reject(new Error(`更新请求失败 HTTP ${code}`));
-      }
-      resolve(res);
-    });
+    let req;
+    try {
+      req = mod.request(parsed, {
+        method: opts.method || 'GET',
+        headers: Object.assign({ 'User-Agent': 'MPV-Q-Updater', 'Accept': 'application/vnd.github+json' }, opts.headers || {})
+      }, res => {
+        const code = res.statusCode || 0;
+        if (code >= 300 && code < 400 && res.headers.location) {
+          res.resume();
+          if (redirects >= MAX_REDIRECTS) return reject(new Error('更新地址重定向次数过多'));
+          let next;
+          try { next = resolveHttpUrl(res.headers.location, parsed); } catch (e) { return reject(e); }
+          return resolve(request(next, opts, redirects + 1));
+        }
+        if (code < 200 || code >= 300) {
+          res.resume();
+          return reject(new Error(`更新请求失败 HTTP ${code}`));
+        }
+        resolve(res);
+      });
+    } catch (e) { return reject(e); }
     req.setTimeout(opts.timeout || 20000, () => req.destroy(new Error('更新请求超时')));
     req.on('error', reject);
     req.end();
@@ -91,11 +105,13 @@ async function checkUpdate(currentVersion, arch) {
   if (!parsed) throw new Error('更新版本格式错误');
   // 统一用纯数字版本（去掉 v 前缀），UI 自己拼 v，helper 目录名也保持一致。
   const version = parsed.join('.');
-  const suffix = arch === 'ia32' ? '-win-x86.zip' : '-win-x64.zip';
+  // 必须精确匹配当前 release 版本对应的资产名；否则仓库里误挂旧版本 zip 时，
+  // 会把旧包当作新版本下载并反复提示更新。
+  const expectedAsset = assetNameFor(arch, version).toLowerCase();
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const asset = assets.find(a => {
     const n = String(a.name || '');
-    return n.endsWith(suffix) && /^MPV-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/.test(n) && a.browser_download_url;
+    return n.toLowerCase() === expectedAsset && a.browser_download_url;
   });
   const newer = compareVersions(version, currentVersion) > 0;
   return {
@@ -133,28 +149,48 @@ function downloadFile(url, dest, expectedSize, onProgress) {
     const fail = err => {
       if (settled) return;
       settled = true;
-      out.destroy();
-      try { fs.unlinkSync(tmp); } catch (e) {}
-      reject(err);
+      let finished = false;
+      const cleanupAndReject = () => {
+        try { fs.unlinkSync(tmp); } catch (e) {}
+        if (finished) return;
+        finished = true;
+        reject(err);
+      };
+      try { out.destroy(); } catch (e) {}
+      if (out.closed) cleanupAndReject();
+      else {
+        out.once('close', cleanupAndReject);
+        setTimeout(cleanupAndReject, 250);
+      }
     };
     const pump = (target, redirects = 0) => {
-      const mod = target.startsWith('https:') ? https : http;
-      const req = mod.get(target, { headers: { 'User-Agent': 'MPV-Q-Updater' } }, res => {
-        const code = res.statusCode || 0;
-        if (code >= 300 && code < 400 && res.headers.location) {
-          res.resume();
-          if (redirects >= MAX_REDIRECTS) return fail(new Error('下载地址重定向次数过多'));
-          return pump(res.headers.location, redirects + 1);
-        }
-        if (code < 200 || code >= 300) { res.resume(); return fail(new Error(`下载失败 HTTP ${code}`)); }
-        const total = Number(res.headers['content-length']) || expectedSize || 0;
-        res.on('data', chunk => {
-          received += chunk.length;
-          if (onProgress) onProgress({ received, total, percent: total ? Math.min(100, Math.round(received / total * 100)) : 0 });
+      if (settled) return;
+      let targetUrl;
+      try { targetUrl = new URL(target); } catch (e) { return fail(new Error('下载地址无效')); }
+      if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return fail(new Error('下载地址仅支持 http/https'));
+      const mod = targetUrl.protocol === 'https:' ? https : http;
+      let req;
+      try {
+        req = mod.get(targetUrl, { headers: { 'User-Agent': 'MPV-Q-Updater' } }, res => {
+          if (settled) { res.resume(); return; }
+          const code = res.statusCode || 0;
+          if (code >= 300 && code < 400 && res.headers.location) {
+            res.resume();
+            if (redirects >= MAX_REDIRECTS) return fail(new Error('下载地址重定向次数过多'));
+            let next;
+            try { next = resolveHttpUrl(res.headers.location, targetUrl); } catch (e) { return fail(e); }
+            return pump(next, redirects + 1);
+          }
+          if (code < 200 || code >= 300) { res.resume(); return fail(new Error(`下载失败 HTTP ${code}`)); }
+          const total = Number(res.headers['content-length']) || expectedSize || 0;
+          res.on('data', chunk => {
+            received += chunk.length;
+            if (onProgress) onProgress({ received, total, percent: total ? Math.min(100, Math.round(received / total * 100)) : 0 });
+          });
+          res.on('error', fail);
+          res.pipe(out);
         });
-        res.on('error', fail);
-        res.pipe(out);
-      });
+      } catch (e) { return fail(e); }
       req.setTimeout(30000, () => req.destroy(new Error('下载超时')));
       req.on('error', fail);
     };

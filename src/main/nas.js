@@ -512,8 +512,12 @@ function xmlDecode(s) {
 function parseDavMultistatus(xml, conn, reqUrl, relPath) {
   const baseInfo = davBaseInfo(conn);
   const relNorm = String(relPath || '').replace(/^\/+|\/+$/g, '');
-  // 当前目录在服务器 URL 路径中的完整解码形式：根目录为 ''，/dav 下为 '/dav'，子目录为 '/dav/电影'
-  const currentFull = baseInfo.decodedBase + (relNorm ? '/' + relNorm : '');
+  // 以 PROPFIND 实际到达的 URL 路径为准（可能经过重定向到不同前缀），
+  // 否则重定向后服务器返回的 href 会被误判为越出当前目录而全部丢弃。
+  let currentFull = baseInfo.decodedBase + (relNorm ? '/' + relNorm : '');
+  try {
+    if (reqUrl) currentFull = decodePathname(new URL(reqUrl).pathname).replace(/\/+$/, '');
+  } catch (e) { /* 非法 reqUrl 时退回按配置地址计算 */ }
   const responses = [];
   const respRe = /<(?:[\w.-]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?response>/gi;
   let m;

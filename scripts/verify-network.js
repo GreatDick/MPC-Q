@@ -213,6 +213,15 @@ async function waitPlayback(ws) {
   check('本地 .m3u8 播放列表支持',
     normalizeMediaSource('C:\\Videos\\list.m3u8') === 'C:\\Videos\\list.m3u8' &&
     SUPPORTED_MEDIA.test('.m3u8'));
+  const relProbeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-relative-probe-'));
+  const relProbeFile = path.join(relProbeDir, 'relative-video.mp4');
+  fs.writeFileSync(relProbeFile, 'probe');
+  const relInput = path.relative(process.cwd(), relProbeFile);
+  check('已存在的相对本地媒体路径按当前目录解析为绝对路径',
+    normalizeMediaSource(relInput) === path.resolve(relProbeFile) &&
+    normalizeMediaSource('relative-video.mp4') !== path.resolve(relProbeFile),
+    `input=${relInput}`);
+  try { fs.rmSync(relProbeDir, { recursive: true, force: true }); } catch (e) {}
   check('非法输入被拒绝',
     normalizeMediaSource('随便一段文字') === '' && normalizeMediaSource('') === '');
   check('网络分类正确',

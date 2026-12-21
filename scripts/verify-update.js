@@ -45,7 +45,19 @@ function makeZip() {
 function startMock() {
   return new Promise(resolve => {
     const server = http.createServer((req, res) => {
-      if (req.url.includes('/releases/latest')) {
+      if (req.url.startsWith('/mismatch/') && req.url.includes('/releases/latest')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          tag_name: 'v9.9.9', name: 'MPV-Q 9.9.9', body: '版本与资产不匹配', published_at: '2026-12-08T00:00:00Z', html_url: 'https://github.com/GreatDick/MPV-Q/releases/tag/v9.9.9',
+          assets: [
+            { name: 'MPV-Q-9.9.8-win-x64.zip', browser_download_url: `http://127.0.0.1:${PORT}/dl/x64`, size: zipBuf.length },
+            { name: 'MPV-Q-9.9.8-win-x86.zip', browser_download_url: `http://127.0.0.1:${PORT}/dl/x86`, size: zipBuf.length }
+          ]
+        }));
+      } else if (req.url.startsWith('/relative/')) {
+        res.writeHead(302, { Location: req.url.slice('/relative'.length) });
+        res.end();
+      } else if (req.url.includes('/releases/latest')) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           tag_name: 'v9.9.9', name: 'MPV-Q 9.9.9', body: '测试更新说明', published_at: '2026-12-08T00:00:00Z', html_url: 'https://github.com/GreatDick/MPV-Q/releases/tag/v9.9.9',
@@ -55,6 +67,12 @@ function startMock() {
             { name: 'MPV-Q-9.9.9-checksums.txt', browser_download_url: `http://127.0.0.1:${PORT}/dl/txt`, size: 1 }
           ]
         }));
+      } else if (req.url === '/rel-dl') {
+        res.writeHead(302, { Location: '/dl/x64' });
+        res.end();
+      } else if (req.url === '/bad-proto') {
+        res.writeHead(302, { Location: 'ftp://127.0.0.1/evil.zip' });
+        res.end();
       } else if (req.url.startsWith('/dl/')) {
         res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zipBuf.length });
         res.end(zipBuf);
@@ -94,6 +112,32 @@ function startMock() {
     check('检测到新版本', info.available && info.version === '9.9.9', JSON.stringify({ available: info.available, version: info.version }));
     check('按架构选中正确安装包', info.asset && info.asset.name === `MPV-Q-9.9.9-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`, JSON.stringify(info.asset));
   } catch (e) { check('检测新版本无异常', false, e.message); }
+
+  // 资产版本必须与 release 版本精确一致，且支持相对地址重定向
+  try {
+    process.env.MPVQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}/mismatch`;
+    const mismatch = await updater.checkUpdate('1.7.3', process.arch);
+    check('release 资产版本与 tag 不一致时不标记为可更新',
+      mismatch && mismatch.version === '9.9.9' && mismatch.hasAsset === false && mismatch.available === false,
+      JSON.stringify({ hasAsset: mismatch && mismatch.hasAsset, available: mismatch && mismatch.available }));
+    process.env.MPVQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}/relative`;
+    const viaRelative = await updater.checkUpdate('1.7.3', process.arch);
+    check('检查更新支持相对地址重定向',
+      viaRelative && viaRelative.available === true && viaRelative.version === '9.9.9',
+      JSON.stringify({ available: viaRelative && viaRelative.available, version: viaRelative && viaRelative.version }));
+    process.env.MPVQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}`;
+    const relDl = path.join(updater.UPDATE_ROOT, 'relative-redirect.zip');
+    fs.mkdirSync(updater.UPDATE_ROOT, { recursive: true });
+    await updater.downloadFile(`http://127.0.0.1:${PORT}/rel-dl`, relDl, zipBuf.length, () => {});
+    check('下载支持相对地址重定向', fs.existsSync(relDl) && fs.statSync(relDl).size === zipBuf.length);
+    try { fs.unlinkSync(relDl); } catch (e) {}
+    const badProto = path.join(updater.UPDATE_ROOT, 'bad-proto.zip');
+    let badProtoErr = '';
+    try { await updater.downloadFile(`http://127.0.0.1:${PORT}/bad-proto`, badProto, 1, () => {}); }
+    catch (e) { badProtoErr = e.message || String(e); }
+    check('下载重定向到非 http(s) 协议时安全拒绝并清理半成品',
+      /http\/https/.test(badProtoErr) && !fs.existsSync(badProto + '.part'), badProtoErr);
+  } catch (e) { check('更新重定向/资产匹配无异常', false, e.stack || e.message); }
 
   // 下载大小不符必须拒绝
   try {
