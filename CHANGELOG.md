@@ -3,6 +3,22 @@
 本文件记录 MPV-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.16.4 — 第四轮深度审计修复（启动健壮性、空闲追加、片尾播放与最近记录回退）
+
+### 修复
+
+- **截图目录或自定义 mpv 配置目录不可用导致启动崩溃**：当 `settings.json` 中保存的截图目录/自定义 mpv 配置目录指向普通文件或已断开的移动盘/网络盘时，原 `ensureStructure()` 直接创建目录会抛异常导致 `ConfigManager` 启动失败。现在创建失败会安全回落：截图目录依次回落到 `图片\MPV-Q` 与数据目录下 `screenshots`，自定义 mpv 配置目录回落到默认配置目录；保存设置前也会实际校验并拒绝不可用的目录，避免写入坏配置。
+- **设置页「重载按键」按钮不生效**：在设置页编辑 `input.conf` 后直接点「重载按键」原先只通知 mpv 重载，未先把编辑内容写入磁盘。现在会先保存 `input.conf` 草稿再重载，新按键立即生效。
+- **空闲状态追加到播放列表不会起播**：mpv 在空闲时执行 `loadfile append` 只会把文件放入列表而不会自动播放。现在会在追加前记录空闲状态，追加后自动切到新增的第一项并开始播放，刚启动或停止后「添加到播放列表」立即可见可看。
+- **播完后右键菜单「播放」无效**：mpv 在片尾（`keep-open=yes`）处于 `eof-reached=true` 的暂停态，直接 `cycle pause` 只会停在末帧。现在统一复用播放器的恢复播放逻辑（回退到开头并取消暂停）。
+- **最近播放最新记录失效时直接失败**：未指定序号的重播（播放键/空格/右键重播）原只尝试最近列表第一条，文件被移动或删除后便提示没有可播放视频。现在会按顺序遍历最近记录，打开第一条仍然有效的文件。
+- **播放列表事件异常兜底**：读取 `playlist` 属性失败时不再产生未处理的 Promise 拒绝。
+
+### 验证
+
+- `verify-migration` 11/11、`verify-settings` 27/27、`verify-optimization` 43/43、`verify-features` 25/25、`verify-ui-polish` 15/15、`verify-regressions` 19/19、`verify-external` 39/39、`verify-core-path` 7/7、`verify-hwdec` 6/6、`verify-recovery` 8/8、`verify-amd-frc` 16/16、`verify-nas-recent` 7/7、`verify-nas-webdav` 6/6、`verify-network` 31/31、`verify-update` 25/25、`test-plugin-loading`、`test-danmaku` 8/8 全部通过；新增回归覆盖异常截图目录启动回落与保存拒绝、自定义 mpv 配置目录损坏回落、设置页重载按键写盘生效、空闲追加自动起播、最近播放首条失效回退。`verify-optimization` 与 `verify-regressions` 在连续批量运行时各出现过一次 CDP 评估超时，单独复跑均全部通过。
+- `verify-resume` 18/19：唯一失败项仍为需要窗口置前接收真实双击的「关闭重开后首次双击播放上次文件并从记录位置续播」，受当前无前台窗口远程会话限制；关闭记忆后续播与不写记录等其余 18 项通过。
+
 ## v1.16.3 — 第三轮深度审计修复（配置健壮性、续播、播放列表与快捷键重载）
 
 ### 修复

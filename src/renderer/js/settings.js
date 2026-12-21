@@ -631,8 +631,15 @@ class SettingsPanel {
       });
     });
     this.body.querySelector('#reload-config').addEventListener('click', async () => {
-      await this.api.reloadConfig();
-      this.player.showToast('已重新载入 input.conf 与播放设置');
+      // 先把编辑框里的内容落盘再让 mpv 重载，否则「重载按键」只会重读旧文件，未保存的修改不会生效。
+      this.captureAdvancedDraft();
+      try {
+        await this.api.setInputConf(this.advDraft.inputConf);
+        await this.api.reloadConfig();
+        this.player.showToast('已重新载入 input.conf 与播放设置');
+      } catch (e) {
+        this.player.showToast('重载配置失败: ' + String((e && e.message) || e), 3600);
+      }
     });
     const bindDraft = (sel, key) => {
       const el = this.body.querySelector(sel);

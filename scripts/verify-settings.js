@@ -15,6 +15,7 @@ const { parseExtraArgs } = require('../src/main/args.js');
 const PORT = 9299;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/ffmpeg-test.mp4';
 const SIBLING = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/ffmpeg-test2.mp4';
+const LONG_MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
 let idSeq = 300;
@@ -144,6 +145,10 @@ const props = async (ws, names) => jev(ws,
     ui = await jev(ws, `JSON.stringify({display:document.getElementById('statusbar').style.display})`);
     check('显示状态栏立即生效', ui.display === '', JSON.stringify(ui));
 
+    // 4b. 高级目录校验：截图目录指向普通文件时必须拒绝保存，避免写入坏配置
+    const badShotRes = await ev(ws, `window.mpvq.setSettings({advanced:{screenshotDir:${JSON.stringify(MEDIA)}}}).then(()=>'ok').catch(e=>String((e&&e.message)||e))`);
+    check('截图目录指向普通文件时保存被拒绝', badShotRes !== 'ok' && /截图目录/.test(badShotRes), String(badShotRes));
+
     // 5. 同目录上一项/下一项
     await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(1200);
@@ -204,7 +209,30 @@ const props = async (ws, names) => jev(ws,
     check('按 P 键切回同目录上一个视频',
       String(afterPrev.path || '').replace(/\\/g, '/').toLowerCase() === MEDIA.replace(/\\/g, '/').toLowerCase(),
       JSON.stringify(afterPrev));
-    await set(ws, { playback: { loopMode: 'off' } });
+    await set(ws, { playback: { autoplayNext: false, loopMode: 'off' } });
+
+    // 7b. 空闲状态追加列表：loadfile append 本身不会起播，必须主动切到新增项
+    await ev(ws, `window.mpvq.clearPlaylist().then(()=>true)`);
+    await sleep(500);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(LONG_MEDIA)}], true).then(()=>true)`);
+    await sleep(1200);
+    const appended = await props(ws, ['path', 'pause', 'playlist', 'core-idle']);
+    check('空闲时追加到播放列表会自动开始播放',
+      String(appended.path || '').replace(/\\/g, '/').toLowerCase() === LONG_MEDIA.replace(/\\/g, '/').toLowerCase() &&
+      appended.pause === false && Array.isArray(appended.playlist) && appended.playlist.length === 1 &&
+      appended['core-idle'] === false,
+      JSON.stringify({ path: appended.path, pause: appended.pause, n: appended.playlist && appended.playlist.length, idle: appended['core-idle'] }));
+
+    // 7c. 最近播放第一条失效时，无参数重播应继续尝试后面的有效记录
+    await set(ws, { playback: { recentFiles: ['C:/__mpvq_missing_recent__.mp4', LONG_MEDIA] } });
+    await ev(ws, `window.mpvq.clearPlaylist().then(()=>true)`);
+    await sleep(400);
+    const replayOk = await ev(ws, `window.mpvq.replayRecent().then(v=>String(v))`);
+    await sleep(1100);
+    const replayed = await props(ws, ['path']);
+    check('最近播放第一条已失效时自动打开下一条有效记录',
+      replayOk === 'true' && String(replayed.path || '').replace(/\\/g, '/').toLowerCase() === LONG_MEDIA.replace(/\\/g, '/').toLowerCase(),
+      `ok=${replayOk} path=${replayed.path}`);
 
     // 8. 启动时全屏 + 带空格引号的额外启动参数（重启内核后才读取）
     await set(ws, { general: { autoFullscreen: true }, advanced: { extraArgs: '--osd-font="Comic Sans MS"' } });

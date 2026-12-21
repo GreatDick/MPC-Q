@@ -298,7 +298,11 @@ class ContextMenu {
       return this.h.toast('已清除 A-B 循环');
     }
 
-    if (id === 'toggle-pause') return mpv('cycle', ['pause']);
+    if (id === 'toggle-pause') {
+      // keep-open 停在片尾时 mpv 的 cycle pause 无法解除 EOF 暂停；统一走播放器入口，避免「播放」点了没反应。
+      if (this.h.player && this.h.player.togglePause) return this.h.player.togglePause();
+      return mpv('cycle', ['pause']);
+    }
     if (id === 'stop') return this.h.stop();
     if (id === 'prev') return api.playlistStep(-1);
     if (id === 'next') return api.playlistStep(1);

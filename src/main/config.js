@@ -210,6 +210,10 @@ Shift+I load-input-conf
 `;
 
 function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
+function tryEnsureDir(dir) {
+  if (!dir) return false;
+  try { fs.mkdirSync(dir, { recursive: true }); return true; } catch (e) { return false; }
+}
 
 // mpv stats 信息面板配色：ASS 颜色按 BBGGRR 顺序书写（不是 RGB）。
 // 标签白色粗体、数值暖黄色（#FFE08A），配合深色半透明底框，避免蓝色系同色且亮画面看不清。
@@ -517,6 +521,8 @@ class ConfigManager {
     this.dataDir = DATA_DIR;
     this.mpvConfigDir = MPV_CONFIG_DIR;
     this.settingsPath = SETTINGS_FILE;
+    this._resolvedScreenshotDir = '';
+    this._customConfigFailed = false;
     this.settings = this.load();
     this.ensureStructure();
   }
@@ -528,7 +534,18 @@ class ConfigManager {
     ensureDir(path.join(MPV_CONFIG_DIR, 'script-opts'));
     // mpv 把续播记录写进 watch_later 子目录，预先建好避免只读环境下创建失败。
     ensureDir(path.join(MPV_CONFIG_DIR, 'watch_later'));
-    ensureDir(this.settings.advanced.screenshotDir || DEFAULT_SCREENSHOT_DIR);
+    // 截图目录来自用户配置：手动改坏 settings.json、目录被删除或指向普通文件时不能拖垮启动，
+    // 失败时依次回落到默认图片目录与数据目录下的 screenshots。
+    const requestedShot = this.settings.advanced.screenshotDir || DEFAULT_SCREENSHOT_DIR;
+    if (tryEnsureDir(requestedShot)) {
+      this._resolvedScreenshotDir = requestedShot;
+    } else if (tryEnsureDir(DEFAULT_SCREENSHOT_DIR)) {
+      this._resolvedScreenshotDir = DEFAULT_SCREENSHOT_DIR;
+    } else {
+      const dataShot = path.join(DATA_DIR, 'screenshots');
+      tryEnsureDir(dataShot);
+      this._resolvedScreenshotDir = dataShot;
+    }
     const conf = path.join(MPV_CONFIG_DIR, 'mpv.conf');
     const input = path.join(MPV_CONFIG_DIR, 'input.conf');
     if (!fs.existsSync(conf)) fs.writeFileSync(conf, DEFAULT_MPV_CONF, 'utf8');
@@ -540,16 +557,26 @@ class ConfigManager {
     migrateBrandComments(MPV_CONFIG_DIR);
     this.installBundledPlugins(MPV_CONFIG_DIR);
     removeLegacyBridge(MPV_CONFIG_DIR);
-    const custom = this.getMpvConfigDir();
+    const custom = this.settings.advanced.useSystemMpvConfig && this.settings.advanced.mpvConfigDir
+      ? this.settings.advanced.mpvConfigDir : '';
+    this._customConfigFailed = false;
     if (custom && path.resolve(custom) !== path.resolve(MPV_CONFIG_DIR)) {
-      ensureDir(path.join(custom, 'watch_later'));
-      ensureSavePositionConfig(custom);
-      ensureOsdBorderStyleConfig(custom);
-      ensureInputBindings(custom);
-      ensureStatsStyle(custom);
-      migrateBrandComments(custom);
-      this.installBundledPlugins(custom);
-      removeLegacyBridge(custom);
+      // 自定义配置目录可能位于已断开的移动硬盘/网络盘，初始化任何一步失败都回落到默认目录。
+      try {
+        if (!tryEnsureDir(custom) || !tryEnsureDir(path.join(custom, 'watch_later')) ||
+            !tryEnsureDir(path.join(custom, 'scripts')) || !tryEnsureDir(path.join(custom, 'script-opts'))) {
+          throw new Error('custom config dir unavailable');
+        }
+        ensureSavePositionConfig(custom);
+        ensureOsdBorderStyleConfig(custom);
+        ensureInputBindings(custom);
+        ensureStatsStyle(custom);
+        migrateBrandComments(custom);
+        this.installBundledPlugins(custom);
+        removeLegacyBridge(custom);
+      } catch (e) {
+        this._customConfigFailed = true;
+      }
     }
   }
 
@@ -600,12 +627,16 @@ class ConfigManager {
   get(key) { return key ? this.settings[key] : this.settings; }
 
   getMpvConfigDir() {
+    if (this._customConfigFailed) return MPV_CONFIG_DIR;
     return this.settings.advanced.useSystemMpvConfig && this.settings.advanced.mpvConfigDir
       ? this.settings.advanced.mpvConfigDir
       : MPV_CONFIG_DIR;
   }
 
-  getScreenshotDir() { return this.settings.advanced.screenshotDir || DEFAULT_SCREENSHOT_DIR; }
+  getScreenshotDir() {
+    return this._resolvedScreenshotDir ||
+      this.settings.advanced.screenshotDir || DEFAULT_SCREENSHOT_DIR;
+  }
 
   readMpvConf() {
     const p = path.join(this.getMpvConfigDir(), 'mpv.conf');

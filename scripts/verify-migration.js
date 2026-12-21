@@ -24,7 +24,7 @@ function read(file) { return fs.readFileSync(file, 'utf8'); }
 
 function runApp(appdata) {
   const code = `const c = require(${JSON.stringify(CONFIG_JS)}); const m = new c.ConfigManager();` +
-    `process.stdout.write(JSON.stringify({ dataDir: m.dataDir, mpvConfigDir: m.mpvConfigDir, settings: m.settings }));`;
+    `process.stdout.write(JSON.stringify({ dataDir: m.dataDir, mpvConfigDir: m.mpvConfigDir, activeMpvDir: m.getMpvConfigDir(), shotDir: m.getScreenshotDir(), settings: m.settings }));`;
   const r = spawnSync(process.execPath, ['-e', code], {
     env: Object.assign({}, process.env, { APPDATA: appdata }),
     encoding: 'utf8',
@@ -259,6 +259,23 @@ try {
       ok(out.settings.video.amdFrc && out.settings.video.amdFrc.enabled === false, 'amdFrc 未回落为默认对象');
       eq(out.settings.video.hwdec, 'auto', 'hwdec 非字符串应回落默认值');
       eq(out.settings.general.windowBounds, bounds, '合法窗口位置应保留');
+    });
+  }
+// ---------- 场景 10：截图目录 / 自定义 mpv 配置目录被手改成普通文件时不能崩溃，自动回落到可用目录 ----------
+  {
+    const appdata = path.join(ROOT, 'case10');
+    const mpvDir = path.join(appdata, 'MPV-Q', 'mpv');
+    const bad = path.join(mpvDir, 'not-a-directory.txt');
+    write(bad, 'x');
+    write(path.join(appdata, 'MPV-Q', 'settings.json'), JSON.stringify({
+      advanced: { screenshotDir: bad, useSystemMpvConfig: true, mpvConfigDir: bad }
+    }));
+    const out = runApp(appdata);
+    check('截图目录/自定义配置目录不可用时启动不崩溃并回落', () => {
+      ok(out.shotDir && path.resolve(out.shotDir) !== path.resolve(bad), '截图目录未回落到可用目录');
+      ok(out.activeMpvDir && path.resolve(out.activeMpvDir) !== path.resolve(bad), '自定义配置目录未回落');
+      ok(fs.existsSync(out.shotDir), '回落后的截图目录不存在');
+      ok(fs.existsSync(path.join(out.activeMpvDir, 'input.conf')), '回落后的 mpv 配置目录缺少 input.conf');
     });
   }
 } finally {

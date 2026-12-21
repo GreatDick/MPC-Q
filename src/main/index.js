@@ -1076,7 +1076,9 @@ function bindMpvEvents(controller) {
   // playlist 事件只带事件本身，重新读取列表后把完整内容交给渲染层，避免界面拿到 null 或旧数据。
   controller.on('playlist', () => {
     if (controller !== mpv) return;
-    controller.getProperty('playlist').then(pl => notifyUI('playlist-changed', Array.isArray(pl) ? pl : []));
+    controller.getProperty('playlist')
+      .then(pl => notifyUI('playlist-changed', Array.isArray(pl) ? pl : []))
+      .catch(() => {});
   });
   controller.on('log', text => { if (isDev) console.log('[mpv]', text); });
   controller.on('process-error', err => { if (controller === mpv) dialog.showErrorBox('mpv 启动失败', err.message); });
@@ -1641,6 +1643,34 @@ async function syncAmdFrcNow(showToast) {
   }
 }
 
+/** 校验高级页里的自定义目录：保存前实际尝试创建，避免写入一个启动后无法使用甚至导致回退的路径。 */
+function validateAdvancedPaths(candidate) {
+  const adv = (candidate && candidate.advanced) || {};
+  const check = (raw, label, requiredDir) => {
+    if (raw === undefined || raw === null) return null;
+    if (typeof raw !== 'string') return `${label}必须是文本`;
+    const value = raw.trim();
+    if (!value) return null;
+    if (/[\u0000-\u001f]/.test(value)) return `${label}包含非法控制字符`;
+    if (value.length > 1000) return `${label}路径过长（最多 1000 个字符）`;
+    try {
+      fs.mkdirSync(value, { recursive: true });
+      if (requiredDir) fs.mkdirSync(path.join(value, requiredDir), { recursive: true });
+      if (!fs.statSync(value).isDirectory()) return `${label}不是有效目录：${value}`;
+    } catch (e) {
+      return `${label}无效或无法创建：${value}`;
+    }
+    return null;
+  };
+  const shotErr = check(adv.screenshotDir, '截图目录', '');
+  if (shotErr) return shotErr;
+  if (adv.useSystemMpvConfig) {
+    const confErr = check(adv.mpvConfigDir, 'mpv 配置目录', 'watch_later');
+    if (confErr) return confErr;
+  }
+  return null;
+}
+
 /** 规整并校验 external 设置；返回错误文案，合法时返回 null。会就地清理首尾空白。 */
 function validateExternalSettings(candidate) {
   const ext = candidate.external || (candidate.external = {});
@@ -2132,10 +2162,36 @@ function openFiles(files) {
   });
 }
 
-function appendFiles(files) {
-  if (!mpv || !mpv.ready) return;
+async function appendFiles(files) {
   const { media, subtitles, xmls } = classifyInputs(files);
-  if (media.length) mpv.loadPlaylist(media, 'append').then(() => mpv.playlist()).then(pl => notifyUI('playlist-changed', pl));
+  if (!mpv || !mpv.ready) {
+    if (media.length) initialFiles = initialFiles.concat(media);
+    return;
+  }
+  if (media.length) {
+    try {
+      // 空闲态（刚启动、已停止或当前末尾项被移除）执行 loadfile append 不会自动起播，
+      // 会导致列表里多出条目但画面/进度仍是待机；此时追加后主动从头索引播放本次新增的第一项。
+      const [plBefore, pathBefore, posBefore] = await Promise.all([
+        mpv.getProperty('playlist'), mpv.getProperty('path'), mpv.getProperty('playlist-pos')
+      ]);
+      const oldLen = Array.isArray(plBefore) ? plBefore.length : 0;
+      const wasIdle = !(pathBefore && String(pathBefore).trim()) &&
+        !(typeof posBefore === 'number' && posBefore >= 0);
+      await mpv.loadPlaylist(media, 'append');
+      const pl = await mpv.playlist();
+      notifyUI('playlist-changed', pl);
+      if (wasIdle) {
+        let startIdx = oldLen;
+        if (Array.isArray(pl) && startIdx >= pl.length) startIdx = Math.max(0, pl.length - 1);
+        await mpv.command('playlist-play-index', startIdx);
+        await mpv.setProperty('pause', false);
+      }
+    } catch (e) {
+      if (isDev) console.warn('[append]', e && e.message ? e.message : e);
+      notifyUI('toast', { text: '添加到播放列表失败' });
+    }
+  }
   if (subtitles.length) addSubtitles(subtitles);
   if (xmls.length) loadDanmakuFile(xmls[0]);
 }
@@ -2419,6 +2475,8 @@ function registerIpc() {
     const prev = appliedSnapshot ? JSON.parse(JSON.stringify(appliedSnapshot)) : null;
     // 先在合并后的副本上校验外部滤镜/解码器/渲染器，校验不通过直接拒绝保存，不污染已保存配置和正在运行的 mpv。
     const candidate = mergeSettings(current, patch || {});
+    const advErr = validateAdvancedPaths(candidate);
+    if (advErr) throw new Error(advErr);
     const extErr = validateExternalSettings(candidate);
     if (extErr) throw new Error(extErr);
     const filterErr = await validateExternalFiltersInMpv(candidate);
@@ -2681,12 +2739,16 @@ function registerIpc() {
   ipcMain.handle('app:get-recent-files', () => config.getRecentFiles());
   ipcMain.handle('app:replay-recent', async (_e, index) => {
     const list = config.getRecentFiles();
-    const target = Number.isInteger(index) ? list[index] : list[0];
-    if (!target) return false;
-    const resolved = await resolvePlayableRecent(target);
-    if (!resolved) return false;
-    openFiles([resolved]);
-    return true;
+    // 指定序号时只尝试对应条目；未指定（播放键/空格/右键「重新播放最近视频」）时逐个尝试，
+    // 最新一条被移动或删除后仍能播放后面的有效历史，而不是直接提示没有可播放的视频。
+    const targets = Number.isInteger(index) ? [list[index]].filter(Boolean) : list;
+    for (const target of targets) {
+      const resolved = await resolvePlayableRecent(target);
+      if (!resolved) continue;
+      openFiles([resolved]);
+      return true;
+    }
+    return false;
   });
   // 重播当前（最近一次加载的）文件：用于 keep-open=no 播完后按播放键从头开始。
   ipcMain.handle('app:replay-current', () => {
