@@ -173,6 +173,9 @@ async function waitFor(ev, expr, timeout = 8000) {
   check('右键菜单切换窗口置顶关闭生效', onTop2 === false, String(onTop2));
 
   // ---------- 6. A-B 循环 ----------
+  // 2 秒测试片在打开和前面步骤后已接近片尾；先回到开头附近，避免等待到 EOF 后无法再设置 B 点。
+  await ev(`window.mpvq.mpv('seek', [0.05, 'absolute', 'exact'])`);
+  await sleep(150);
   await ev(`window.__mpvq.contextMenu.run('ab-loop')`);
   await sleep(400);
   const ab1 = await ev(`window.mpvq.getProps(['ab-loop-a','ab-loop-b']).then(p => JSON.stringify(p))`);
@@ -206,6 +209,9 @@ async function waitFor(ev, expr, timeout = 8000) {
   await ev(`window.mpvq.mpv('set_property',['video-aspect-override','no'])`);
 
   // ---------- 8. 拖入字幕 ----------
+  // 2 秒测试片此时已播到片尾；先暂停并回到开头，避免 EOF 状态影响外挂字幕/弹幕挂载造成偶发失败。
+  await ev(`window.mpvq.mpv('set_property',['pause',true]).then(()=>window.mpvq.mpv('seek',[0,'absolute','exact']))`);
+  await sleep(150);
   await ev(`window.mpvq.openFiles([${JSON.stringify(SRT)}], false); true`);
   await sleep(1200);
   const subTracks = await ev(`window.mpvq.getProps(['track-list']).then(p => JSON.stringify(p['track-list'].filter(t => t.type === 'sub')))`);

@@ -353,6 +353,26 @@ async function prepare(version, asset, arch, onProgress) {
   return dir;
 }
 
+/** 清理临时更新目录里已经失效的旧暂存目录、半截下载与历史版本 zip，避免长期占用上百 MB。 */
+function cleanupUpdateCache(keepStagingDir, keepZipName, rootDir = UPDATE_ROOT) {
+  const keepDir = keepStagingDir ? path.resolve(keepStagingDir) : '';
+  const keepZip = String(keepZipName || '').toLowerCase();
+  try {
+    for (const name of fs.readdirSync(rootDir)) {
+      const full = path.resolve(path.join(rootDir, name));
+      if (/^staging-/i.test(name)) {
+        if (keepDir && full === keepDir) continue;
+        try { fs.rmSync(full, { recursive: true, force: true }); } catch (e) {}
+      } else if (/\.part$/i.test(name)) {
+        try { fs.rmSync(full, { force: true }); } catch (e) {}
+      } else if (/^MPV-Q-.*-win-(x64|x86)\.zip$/i.test(name)) {
+        if (keepZip && name.toLowerCase() === keepZip) continue;
+        try { fs.rmSync(full, { force: true }); } catch (e) {}
+      }
+    }
+  } catch (e) { /* 清理失败不影响启动 */ }
+}
+
 function writeStatus(status) {
   fs.mkdirSync(UPDATE_ROOT, { recursive: true });
   fs.writeFileSync(STATUS_FILE, JSON.stringify(Object.assign({ time: Date.now() }, status), null, 2), 'utf8');
@@ -387,7 +407,7 @@ function appendHistory(record) {
 
 module.exports = {
   parseVersion, compareVersions, apiBase, assetNameFor, checkUpdate, downloadFile,
-  listZip, extractZip, stagingDir, isStagingReady, prepare, writeStatus, readStatus, clearStatus,
+  listZip, extractZip, stagingDir, isStagingReady, prepare, cleanupUpdateCache, writeStatus, readStatus, clearStatus,
   readHistory, appendHistory, parseSha256, sha256File, withNoAsar, READY_MARKER,
   UPDATE_ROOT, STATUS_FILE, HISTORY_FILE
 };

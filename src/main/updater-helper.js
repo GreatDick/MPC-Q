@@ -71,6 +71,18 @@ function walk(dir, base) {
   return out;
 }
 
+/** 递归删除空目录；用于清理旧版 asar 解包目录被清空后的残留目录树。 */
+function pruneEmptyDirs(dir) {
+  try {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const full = path.join(dir, e.name);
+      pruneEmptyDirs(full);
+      try { if (fs.readdirSync(full).length === 0) fs.rmdirSync(full); } catch (e) { /* 忽略 */ }
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
 // Windows 上刚退出的进程、杀毒/索引扫描常会短暂占用文件（EBUSY/EPERM/EACCES），
 // 之前一次失败就直接放弃并回滚，导致更新几乎必败。这里对可重试错误做退避重试。
 const RETRYABLE = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EMFILE', 'EAGAIN']);
@@ -123,6 +135,12 @@ async function launch(exe, cwd) {
   return false;
 }
 
+/** 测试钩子：设置 MPVQ_TEST_NO_LAUNCH=1 时跳过拉起播放器，仅验证替换/回滚逻辑。 */
+async function relaunch(exe, cwd) {
+  if (process.env.MPVQ_TEST_NO_LAUNCH === '1') return true;
+  return launch(exe, cwd);
+}
+
 /** 退出后延迟删除 helper 自己的临时运行时目录（避免每次更新残留约 200MB 临时文件）。 */
 function scheduleSelfCleanup() {
   try {
@@ -134,6 +152,7 @@ function scheduleSelfCleanup() {
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
       detached: true, stdio: 'ignore', windowsHide: true, env: process.env
     });
+    child.on('error', () => {});
     child.unref();
   } catch (e) { /* 清理失败不影响更新结果，新版启动时还会再清理一次 */ }
 }
@@ -156,7 +175,7 @@ async function main() {
     !/^MPV-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/i.test(path.basename(f)));
   if (!files.includes(exeName || 'MPV-Q.exe')) {
     writeStatus({ phase: 'failed', error: '更新包不完整：缺少主程序' });
-    await launch(exe, appDir);
+    await relaunch(exe, appDir);
     return;
   }
   const moved = [];
@@ -176,6 +195,22 @@ async function main() {
     }
     // 3) 确认关键文件确已就位
     if (!fs.existsSync(exe)) throw new Error('替换后缺少主程序');
+    // 4) 清理旧版本遗留在 app.asar.unpacked 中、但新包已不再包含的文件
+    //（例如 x64 新版移除的 koffi-win32-ia32 目录）。只清理 asar 解包目录，
+    // 不碰用户可能放在安装目录里的其它自定义文件；清理失败不影响更新本身。
+    const unpackedRoot = path.join(appDir, 'resources', 'app.asar.unpacked');
+    const unpackedPrefix = unpackedRoot + path.sep;
+    if (fs.existsSync(unpackedRoot)) {
+      const fileSet = new Set(files.map(rel => path.resolve(appDir, rel)));
+      let existing = [];
+      try { existing = walk(appDir, appDir); } catch (e) { existing = []; }
+      for (const rel of existing) {
+        const full = path.resolve(appDir, rel);
+        if (!full.startsWith(unpackedPrefix) || fileSet.has(full)) continue;
+        try { await move(full, path.join(backupDir, 'stale', rel)); } catch (e) { /* 单个旧文件清理失败不影响更新 */ }
+      }
+      pruneEmptyDirs(unpackedRoot);
+    }
     try { await retry(() => fs.rmSync(backupDir, { recursive: true, force: true }), 5, 200); } catch (e) {}
   } catch (e) {
     failure = e;
@@ -211,14 +246,14 @@ async function main() {
     }
   }
   // 无论成功还是失败回滚，都重新拉起播放器：成功进入新版本，失败回到旧版本并显示错误提示。
-  await launch(exe, appDir);
+  await relaunch(exe, appDir);
 }
 
 async function failSafe(e) {
   writeStatus({ phase: 'failed', error: String(e && e.stack ? e.stack : e) });
   // 即使替换流程在预期分支之外抛错（例如暂存目录被删导致 walk 失败），也必须把旧版本重新拉起来。
   if (appDir) {
-    try { await launch(path.join(appDir, exeName || 'MPV-Q.exe'), appDir); } catch (_) { /* ignore */ }
+    try { await relaunch(path.join(appDir, exeName || 'MPV-Q.exe'), appDir); } catch (_) { /* ignore */ }
   }
 }
 

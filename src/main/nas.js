@@ -271,7 +271,11 @@ function deleteConnection(id) {
       for (const key of Array.from(smbSessions)) {
         if (key.startsWith(shareRoot + '|')) {
           smbSessions.delete(key);
-          try { spawn('net.exe', ['use', shareRoot, '/delete', '/y'], { windowsHide: true, stdio: 'ignore' }); } catch (e) { /* 忽略 */ }
+          try {
+      const child = spawn('net.exe', ['use', shareRoot, '/delete', '/y'], { windowsHide: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+    } catch (e) { /* 忽略 */ }
         }
       }
     }

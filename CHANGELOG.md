@@ -3,6 +3,22 @@
 本文件记录 MPV-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.16.8 — 系统性审计修复（更新替换残留清理、临时缓存、子进程异常与未处理 Promise）
+
+### 修复
+
+- **软件内升级不会清理旧版遗留文件**：`updater-helper` 原先只覆盖新包中存在的文件，不处理旧版本遗留文件，导致从 v1.16.5/v1.16.6 升级到 v1.16.7 后旧的 `resources/app.asar.unpacked/node_modules/@koromix/koffi-win32-ia32` 仍留在硬盘上，Defender/Sophos 可能继续报警。现在替换成功后会清理 `resources/app.asar.unpacked` 下新包已不包含的文件并删除被清空的目录树，同时保留安装目录根部用户自定义文件；清理失败按单个文件忽略，不影响更新本身与回滚。
+- **更新暂存状态失效后静默不安装**：启动时若状态为 `staged` 但暂存目录/完成标记已丢失或版本为空，界面此前仍显示已就绪，退出时 helper 却直接跳过安装。现在启动时校验暂存有效性，失效则记录失败历史并提示重新下载。
+- **临时更新目录长期残留**：新增启动时更新缓存清理，只保留当前有效 `staged` 对应的暂存目录与 zip，清除旧版本暂存目录、历史版本 zip、`.part` 半截下载，不误删 helper 运行时等其它文件。
+- **子进程 `spawn` 失败缺少 `error` 监听**：更新 helper 拉起（主进程退出阶段）、helper 自清理 PowerShell、NAS 删除 SMB 会话三处未监听子进程异步 `error` 事件，文件被拦截/缺失时可能变成主进程未捕获异常。现已全部监听并忽略错误；`launchUpdateHelper` 也改为 spawn 成功后才写入 `installing` 状态，避免同步失败误报“更新中断”。
+- **加载字幕/弹幕的外层 `getProperty` 拒绝未捕获**：mpv 恰好在挂载字幕或 XML 弹幕时断连会产生未处理 Promise 拒绝，现在统一捕获并提示失败。
+
+### 验证
+
+- 新增 `verify-update-helper`：20/20 通过，覆盖替换成功后清理 `app.asar.unpacked` 遗留文件与空目录、保留用户根目录文件、失败回滚、状态/历史保留版本号、更新缓存清理。
+- 修复 `verify-optimization` 两个受 2 秒测试片片尾 EOF 影响的偶发失败：A-B 循环测试前先回到开头附近，字幕/弹幕测试前暂停并回到开头；单独复跑 43/43 通过。
+- 全量回归通过：`verify-update-helper` 20/20、`verify-migration` 11/11、`verify-settings` 31/31、`verify-optimization` 43/43、`verify-features` 25/25、`verify-ui-polish` 16/16、`verify-regressions` 19/19、`verify-external` 39/39、`verify-core-path` 8/8、`verify-hwdec` 6/6、`verify-recovery` 8/8、`verify-amd-frc` 16/16、`verify-nas-recent` 7/7、`verify-nas-webdav` 6/6、`verify-network` 31/31、`verify-update` 25/25、`verify-resume` 19/19、`test-plugin-loading`、`test-danmaku` 8/8、`verify-play-interactions` 7/7。
+
 ## v1.16.7 — 发布包按架构裁剪 koffi 原生模块（规避 Defender 误报）
 
 ### 修复

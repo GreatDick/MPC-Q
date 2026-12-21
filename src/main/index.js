@@ -1938,7 +1938,6 @@ function launchUpdateHelper() {
     const appDir = path.dirname(app.getPath('exe'));
     const exeName = path.basename(app.getPath('exe'));
     const rt = prepareHelperRuntime(appDir, helperSrc);
-    updater.writeStatus({ phase: 'installing', version, from: app.getVersion() });
     const args = [rt ? rt.helper : helperSrc, appDir, dir, updater.STATUS_FILE, String(process.pid), exeName, updater.HISTORY_FILE];
     // 运行时副本准备失败时退回安装目录内的 exe（可能因文件占用而失败，但比不尝试好）。
     const child = spawn(rt ? rt.exe : process.execPath, args, {
@@ -1947,6 +1946,10 @@ function launchUpdateHelper() {
       detached: true,
       stdio: 'ignore'
     });
+    // spawn 失败（文件被拦截/缺失）会异步触发 error 事件；不监听会成为未捕获异常。
+    child.on('error', () => {});
+    // 只有真正拉起 helper 后才把状态改为 installing；spawn 同步抛错时保留 staged，避免误报“安装中断”。
+    updater.writeStatus({ phase: 'installing', version, from: app.getVersion() });
     child.unref();
     return true;
   } catch (e) {
@@ -2146,6 +2149,9 @@ function addSubtitles(files) {
       notifyUI('toast', { text: `已加载字幕: ${lastName}` });
       return true;
     });
+  }).catch(err => {
+    notifyUI('toast', { text: '字幕加载失败' + (err && err.message ? '（' + err.message + '）' : '') });
+    return false;
   });
 }
 
@@ -2160,6 +2166,9 @@ function loadDanmakuFile(file) {
     return mpv.command('script-message-to', 'danmaku_xml', 'load', file)
       .then(() => { notifyUI('toast', { text: `已加载弹幕: ${path.basename(file)}` }); return true; })
       .catch(() => { notifyUI('toast', { text: '弹幕加载失败（未找到 danmaku_xml 脚本或文件无效）' }); return false; });
+  }).catch(() => {
+    notifyUI('toast', { text: '弹幕加载失败（播放器连接已断开）' });
+    return false;
   });
 }
 
@@ -2953,7 +2962,23 @@ app.whenReady().then(() => {
   setTimeout(cleanupHelperRuntimes, 6000);
 
   // 更新完成后由 helper 重启：启动时提示结果并清理暂存目录。
-  const lastStatus = updater.readStatus();
+  let lastStatus = updater.readStatus();
+  // 暂存目录可能被系统清理临时文件/手动删除；此时不能继续把 staging 状态当成待安装更新，
+  // 否则界面显示已就绪，但退出时 helper 直接跳过安装且没有任何提示。
+  if (lastStatus && lastStatus.phase === 'staged') {
+    const stagedVersion = lastStatus.version || '';
+    if (!stagedVersion || !updater.isStagingReady(stagedVersion, process.arch)) {
+      const error = '更新暂存文件已失效，请重新下载';
+      try { updater.appendHistory({ from: lastStatus.from || '', to: stagedVersion, result: 'failed', error }); } catch (e) {}
+      updater.writeStatus({ phase: 'failed', version: stagedVersion, from: lastStatus.from || '', error });
+      lastStatus = updater.readStatus();
+    }
+  }
+  const keepStaging = lastStatus && lastStatus.phase === 'staged' && lastStatus.version
+    ? updater.stagingDir(lastStatus.version, process.arch) : '';
+  const keepZip = lastStatus && lastStatus.phase === 'staged' && lastStatus.version
+    ? updater.assetNameFor(process.arch, lastStatus.version) : '';
+  updater.cleanupUpdateCache(keepStaging, keepZip);
   if (lastStatus && (lastStatus.phase === 'success' || lastStatus.phase === 'failed' || lastStatus.phase === 'installing')) {
     setTimeout(() => {
       // 'installing' 残留说明 helper 没能跑完（被中断/异常退出），按失败上报，避免界面永远停在“正在安装”。
