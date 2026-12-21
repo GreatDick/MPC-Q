@@ -7,7 +7,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const MPV = path.join(ROOT, 'vendor', 'mpv', 'x64', 'mpv.exe');
-const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-cfg-'));
+const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-cfg-'));
 const scripts = path.join(cfg, 'scripts');
 fs.mkdirSync(scripts, { recursive: true });
 const marker = path.join(cfg, 'loaded.marker');

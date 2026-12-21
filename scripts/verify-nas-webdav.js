@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * 验收 WebDAV 最近播放与续播：
- *  1) WebDAV 播放只在最近播放里保存 mpcq-nas://连接ID/相对路径 稳定引用，不写入临时代理令牌/端口
- *  2) 停止后保存稳定续播位置（键为 mpcq-nas://...），关闭应用再启动后最近播放仍可重播
+ *  1) WebDAV 播放只在最近播放里保存 mpvq-nas://连接ID/相对路径 稳定引用，不写入临时代理令牌/端口
+ *  2) 停止后保存稳定续播位置（键为 mpvq-nas://...），关闭应用再启动后最近播放仍可重播
  *  3) 重启后重新生成代理地址并恢复到上次停止位置
  */
 const { spawn } = require('child_process');
@@ -14,7 +14,7 @@ const http = require('http');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9296;
 const LOCAL_MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-nas-webdav-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-nas-webdav-test-'));
 const APPDATA = path.join(TMP, 'appdata');
 fs.mkdirSync(APPDATA, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -84,7 +84,7 @@ async function cdp(ws, method, params) {
 }
 const ev = (ws, expr) => cdp(ws, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
 const props = async (ws, names) => {
-  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`)); }
+  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`)); }
   catch (e) { return {}; }
 };
 async function waitFor(fn, timeout = 10000, step = 250) {
@@ -106,7 +106,7 @@ async function targetOf(pred, timeout = 12000) {
   return null;
 }
 async function launch() {
-  const env = { ...process.env, APPDATA, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1' };
+  const env = { ...process.env, APPDATA, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const child = spawn(path.join(ROOT, 'node_modules/electron/dist/electron.exe'),
     ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -119,7 +119,7 @@ async function launch() {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   for (let i = 0; i < 60; i++) {
-    if (await ev(ws, `!!(window.__mpcq && window.__mpcq.player && window.mpcq)`)) break;
+    if (await ev(ws, `!!(window.__mpvq && window.__mpvq.player && window.mpvq)`)) break;
     await sleep(250);
   }
   await sleep(500);
@@ -127,13 +127,13 @@ async function launch() {
 }
 async function closeGracefully(app) {
   if (!app || !app.child || app.child.exitCode !== null) return;
-  try { await ev(app.ws, `window.mpcq.windowAction('close'); true`); } catch (e) { /* ignore */ }
+  try { await ev(app.ws, `window.mpvq.windowAction('close'); true`); } catch (e) { /* ignore */ }
   await new Promise(r => {
     app.child.once('exit', r);
     setTimeout(() => { try { app.child.kill(); } catch (e) {} r(); }, 9000);
   });
 }
-const settingsFile = path.join(APPDATA, 'MPC-Q', 'settings.json');
+const settingsFile = path.join(APPDATA, 'MPV-Q', 'settings.json');
 function readDisk() { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch (e) { return {}; } }
 
 (async () => {
@@ -144,13 +144,13 @@ function readDisk() { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf
     dav = await startDavServer();
     app = await launch();
     let ws = app.ws;
-    await ev(ws, `(async()=>{await window.mpcq.setSettings({audio:{audioDevice:'null'},playback:{autoplayNext:false,keepOpen:true,rememberPos:true}});return true})()`);
+    await ev(ws, `(async()=>{await window.mpvq.setSettings({audio:{audioDevice:'null'},playback:{autoplayNext:false,keepOpen:true,rememberPos:true}});return true})()`);
     await sleep(400);
 
-    const saved = JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.nasSave({protocol:'webdav',name:'TestDAV',url:'http://127.0.0.1:${dav.port}/',username:'',password:''})))()`));
+    const saved = JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.nasSave({protocol:'webdav',name:'TestDAV',url:'http://127.0.0.1:${dav.port}/',username:'',password:''})))()`));
     const connId = saved && saved.connection && saved.connection.id;
     check('可保存本地 WebDAV 连接', !!connId, JSON.stringify(saved));
-    const playRes = JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.nasPlay(${JSON.stringify(connId)},'live-fixcopy.mp4',false)))()`));
+    const playRes = JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.nasPlay(${JSON.stringify(connId)},'live-fixcopy.mp4',false)))()`));
     const loaded = await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
       return p.path && typeof p['time-pos'] === 'number' && p['time-pos'] > 0.6 && p['vo-configured'] ? p : null;
@@ -158,18 +158,18 @@ function readDisk() { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf
     check('WebDAV 视频经本机代理播放成功', playRes && playRes.ok === true && !!loaded && /^http:\/\/127\.0\.0\.1:\d+\/dav\//.test(loaded.path),
       JSON.stringify({ playRes, loaded }));
     await sleep(500);
-    const dbg1 = await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
-    const stableRef = `mpcq-nas://${connId}/live-fixcopy.mp4`;
+    const dbg1 = await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
+    const stableRef = `mpvq-nas://${connId}/live-fixcopy.mp4`;
     check('WebDAV 最近播放保存稳定引用而非临时代理地址',
       Array.isArray(dbg1.recentFiles) && dbg1.recentFiles.includes(stableRef) &&
       !dbg1.recentFiles.some(f => /127\.0\.0\.1/.test(String(f))),
       JSON.stringify({ stableRef, recent: dbg1.recentFiles }));
 
     // 暂停并停止
-    await ev(ws, `window.mpcq.mpv('set_property',['pause',true]); true`);
+    await ev(ws, `window.mpvq.mpv('set_property',['pause',true]); true`);
     await sleep(250);
     const beforeStop = await props(ws, ['time-pos']);
-    await ev(ws, `window.mpcq.signalStop(); true`);
+    await ev(ws, `window.mpvq.signalStop(); true`);
     await sleep(800);
     const disk1 = readDisk();
     const map1 = (disk1.playback && disk1.playback.resumePositions) || {};
@@ -186,11 +186,11 @@ function readDisk() { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf
     app = await launch();
     ws = app.ws;
     await sleep(400);
-    const dbg2 = await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
+    const dbg2 = await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
     check('重启后最近播放仍保留 WebDAV 稳定引用',
       Array.isArray(dbg2.recentFiles) && dbg2.recentFiles.includes(stableRef),
       JSON.stringify(dbg2.recentFiles));
-    const replayOk = await ev(ws, `window.mpcq.replayRecent(0)`);
+    const replayOk = await ev(ws, `window.mpvq.replayRecent(0)`);
     const afterRestart = await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
       return p.path && p['vo-configured'] && typeof p['time-pos'] === 'number' &&

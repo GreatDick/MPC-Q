@@ -5,10 +5,10 @@
  *  - NAS 窗口：空状态 → 添加表单（SMB / WebDAV 切换）→ 测试连接失败/成功 → 保存 → 浏览目录
  *  - 密码加密落盘（DPAPI 或回退编码，不得出现明文），列表接口不回传密码
  *  - WebDAV 目录浏览、中文/空格文件名、Range 代理播放（视频 + 音频）、文件夹播放/追加
- *  - SMB（本机临时共享 \\127.0.0.1\mpcqtest）浏览与 UNC 直接播放、错误映射
+ *  - SMB（本机临时共享 \\127.0.0.1\mpvqtest）浏览与 UNC 直接播放、错误映射
  *  - 跨域重定向不转发 Authorization、URL 内嵌凭据拆分、编辑留空保留密码 / 清除密码
  *  - 会话恢复（上次连接与路径）、中英文切换、删除确认、窗口关闭与主窗口聚焦
- * 前置条件：本机存在临时 SMB 共享 mpcqtest（测试结束由调用方清理）。
+ * 前置条件：本机存在临时 SMB 共享 mpvqtest（测试结束由调用方清理）。
  */
 const { spawn } = require('child_process');
 const path = require('path');
@@ -26,7 +26,7 @@ const MP4_2 = fs.readFileSync(path.join(ORIG, 'ffmpeg-test2.mp4'));
 
 const USER = 'nasuser';
 const PASS = 'NasPass_123!';
-const SMB_SHARE = 'mpcqtest';
+const SMB_SHARE = 'mpvqtest';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -105,7 +105,7 @@ const davServer = http.createServer((req, res) => {
   const auth = req.headers.authorization || '';
   davLog.push({ method: req.method, path: p, auth: !!auth, authOk: auth === EXPECTED_AUTH, range: req.headers.range || '' });
   if (auth !== EXPECTED_AUTH) {
-    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="mpcq"' });
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="mpvq"' });
     res.end('Unauthorized');
     return;
   }
@@ -136,7 +136,7 @@ const davServer = http.createServer((req, res) => {
     const total = data.length;
     const headers = {
       'Content-Type': info.type, 'Accept-Ranges': 'bytes',
-      'Last-Modified': new Date(info.mtime).toUTCString(), 'ETag': `"mpcq-${total}"`
+      'Last-Modified': new Date(info.mtime).toUTCString(), 'ETag': `"mpvq-${total}"`
     };
     let start = 0, end = total - 1, status = 200;
     if (req.headers.range) {
@@ -160,12 +160,12 @@ const davServer = http.createServer((req, res) => {
 });
 
 // ---------- 应用启动与 CDP ----------
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-nas-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-nas-'));
 const APPDATA = path.join(TMP, 'appdata');
 fs.mkdirSync(APPDATA, { recursive: true });
-const STORE_FILE = path.join(APPDATA, 'MPC-Q', 'nas-connections.json');
+const STORE_FILE = path.join(APPDATA, 'MPV-Q', 'nas-connections.json');
 
-const env = { ...process.env, APPDATA, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1' };
+const env = { ...process.env, APPDATA, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
 delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
 const exe = path.join(ROOT, 'node_modules/electron/dist/electron.exe');
 let logs = '';
@@ -267,16 +267,16 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
   mainConn = await connect(mainTarget.webSocketDebuggerUrl);
   mev = makeEv(mainConn);
   await mev(`window.__errs=[]; window.addEventListener('error',e=>window.__errs.push(String(e.message))); window.addEventListener('unhandledrejection',e=>window.__errs.push('rej:'+String(e.reason))); true`);
-  await waitFor(mev, `!!window.__mpcq && !!window.__mpcq.player`);
+  await waitFor(mev, `!!window.__mpvq && !!window.__mpvq.player`);
   await sleep(1800);
   // 无声卡/远程会话环境没有 WASAPI 播放设备，音频独播会初始化失败；改用 mpv 的空音频输出设备验证音频链路。
-  await mev(`window.mpcq.mpv('set_property',['audio-device','null']).then(()=>true).catch(()=>false)`);
+  await mev(`window.mpvq.mpv('set_property',['audio-device','null']).then(()=>true).catch(()=>false)`);
 
   // ---------- 1. 主窗口入口 ----------
   const entry = json(await mev(`JSON.stringify({
     btn: !!document.getElementById('btn-nas'),
     btnTitle: (document.getElementById('btn-nas')||{}).title || '',
-    menu: (()=>{ const walk = items => { for (const it of (items||[])) { if (!it) continue; if (it.id === 'nas-open') return it; if (it.type === 'submenu') { const r = walk(it.items); if (r) return r; } } return null; }; return walk(window.__mpcq.contextMenu.build()); })()
+    menu: (()=>{ const walk = items => { for (const it of (items||[])) { if (!it) continue; if (it.id === 'nas-open') return it; if (it.type === 'submenu') { const r = walk(it.items); if (r) return r; } } return null; }; return walk(window.__mpvq.contextMenu.build()); })()
   })`));
   check('主窗口标题栏存在 NAS 入口按钮', entry && entry.btn && /网络存储/.test(entry.btnTitle), entry && entry.btnTitle);
   check('右键菜单文件子菜单包含「网络存储 (NAS)…」', entry && entry.menu && /网络存储/.test(entry.menu.label || ''), entry && entry.menu && entry.menu.label);
@@ -287,17 +287,17 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
   let nasConn = await connect(nasTarget.webSocketDebuggerUrl);
   let nev = makeEv(nasConn);
   await nev(`window.__errs=[]; window.addEventListener('error',e=>window.__errs.push(String(e.message))); window.addEventListener('unhandledrejection',e=>window.__errs.push('rej:'+String(e.reason))); true`);
-  const emptyReady = await waitFor(nev, `!!window.__mpcqNas && window.__mpcqNas.state.view === 'empty' && document.getElementById('nas-content').textContent.includes('没有保存的存储')`, 8000);
+  const emptyReady = await waitFor(nev, `!!window.__mpvqNas && window.__mpvqNas.state.view === 'empty' && document.getElementById('nas-content').textContent.includes('没有保存的存储')`, 8000);
   check('首次打开 NAS 窗口显示空状态', !!emptyReady);
 
   // 点击添加 → 默认 SMB 表单
   await nev(`document.getElementById('nas-add-btn').click(); true`);
-  const addForm = json(await nev(`JSON.stringify({ view: window.__mpcqNas.state.view, title: document.querySelector('.nas-form-title').textContent, host: !!document.getElementById('nas-f-host'), share: !!document.getElementById('nas-f-share'), url: !!document.getElementById('nas-f-url') })`));
+  const addForm = json(await nev(`JSON.stringify({ view: window.__mpvqNas.state.view, title: document.querySelector('.nas-form-title').textContent, host: !!document.getElementById('nas-f-host'), share: !!document.getElementById('nas-f-share'), url: !!document.getElementById('nas-f-url') })`));
   check('点击添加进入新建存储表单且默认为 SMB 字段', addForm && addForm.view === 'form' && addForm.host && addForm.share && !addForm.url && /新建存储/.test(addForm.title), JSON.stringify(addForm));
 
   // 切换 WebDAV
   await nev(`document.querySelector('[data-action="set-proto"][data-proto="webdav"]').click(); true`);
-  const davForm = json(await nev(`JSON.stringify({ proto: window.__mpcqNas.state.form.protocol, url: !!document.getElementById('nas-f-url'), host: !!document.getElementById('nas-f-host'), selfSigned: document.body.textContent.includes('允许自签名 HTTPS 证书') })`));
+  const davForm = json(await nev(`JSON.stringify({ proto: window.__mpvqNas.state.form.protocol, url: !!document.getElementById('nas-f-url'), host: !!document.getElementById('nas-f-host'), selfSigned: document.body.textContent.includes('允许自签名 HTTPS 证书') })`));
   check('切换 WebDAV 后显示地址与自签名证书选项', davForm && davForm.proto === 'webdav' && davForm.url && !davForm.host && davForm.selfSigned, JSON.stringify(davForm));
 
   const setField = async (field, value) => nev(`(()=>{ const el=document.querySelector('[data-field="${field}"]'); if(!el) return false; el.value=${JSON.stringify(value)}; el.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
@@ -319,9 +319,9 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 
   // 保存
   await nev(`document.querySelector('[data-action="save"]').click(); true`);
-  const savedBrowse = json(await nev(`JSON.stringify({ view: window.__mpcqNas.state.view, loading: window.__mpcqNas.state.browse.loading, path: window.__mpcqNas.state.browse.path, names: [...document.querySelectorAll('.nas-row-name')].map(e=>e.textContent), side: document.querySelectorAll('.nas-conn').length })`));
+  const savedBrowse = json(await nev(`JSON.stringify({ view: window.__mpvqNas.state.view, loading: window.__mpvqNas.state.browse.loading, path: window.__mpvqNas.state.browse.path, names: [...document.querySelectorAll('.nas-row-name')].map(e=>e.textContent), side: document.querySelectorAll('.nas-conn').length })`));
   // 等待加载完成
-  const browseReady = await waitFor(nev, `window.__mpcqNas.state.view === 'browse' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 10000);
+  const browseReady = await waitFor(nev, `window.__mpvqNas.state.view === 'browse' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 10000);
   const rootNames = json(await nev(`JSON.stringify([...document.querySelectorAll('.nas-row-name')].map(e=>e.textContent))`));
   check('保存 WebDAV 连接后进入目录浏览并隐藏非媒体文件', !!browseReady && rootNames && rootNames.length === 5 &&
     rootNames[0] === '电影' && rootNames.includes('音乐') && rootNames.includes('空目录') && rootNames.includes('root-video.mp4') && rootNames.includes('root-video2.mp4') && !rootNames.includes('readme.txt'),
@@ -334,44 +334,44 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
   const storeText = fs.existsSync(STORE_FILE) ? fs.readFileSync(STORE_FILE, 'utf8') : '';
   check('密码加密落盘（e: DPAPI 或 p: 回退），文件中不含明文密码', !!rawConn && typeof rawConn.password === 'string' && /^[ep]:/.test(rawConn.password) && !storeText.includes(PASS), rawConn && rawConn.password.slice(0, 22));
   check('保存的 WebDAV 配置字段规范（地址不含凭据、用户名正确）', !!rawConn && rawConn.protocol === 'webdav' && rawConn.url === DAV_URL && rawConn.username === USER && rawConn.hasPassword === undefined, rawConn && rawConn.url);
-  const listFromMain = json(await mev(`window.mpcq.nasList().then(l=>JSON.stringify(l))`));
+  const listFromMain = json(await mev(`window.mpvq.nasList().then(l=>JSON.stringify(l))`));
   check('nasList 不返回密码字段且 hasPassword 正确', !!listFromMain && listFromMain.length === 1 && listFromMain[0].hasPassword === true && !('password' in listFromMain[0]) && !JSON.stringify(listFromMain).includes(PASS), JSON.stringify(listFromMain));
 
   // ---------- 3. 进入中文目录 / 语言切换 ----------
   const clickRowByName = async (ev, name) => ev(`(()=>{ const rows=[...document.querySelectorAll('.nas-row')]; const r=rows.find(x=>{ const n=x.querySelector('.nas-row-name'); return n && n.textContent===${JSON.stringify(name)}; }); if(!r) return false; r.click(); return true; })()`);
   await clickRowByName(nev, '电影');
-  const movieReady = await waitFor(nev, `window.__mpcqNas.state.browse.path === '电影' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 8000);
+  const movieReady = await waitFor(nev, `window.__mpvqNas.state.browse.path === '电影' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 8000);
   const movieNames = json(await nev(`JSON.stringify([...document.querySelectorAll('.nas-row-name')].map(e=>e.textContent))`));
   check('浏览中文目录：显示子目录与含空格/中文的视频，隐藏图片', !!movieReady && movieNames && movieNames.includes('子目录') && movieNames.includes('测试 视频.mp4') && !movieNames.includes('poster.jpg'), JSON.stringify(movieNames));
 
   // 空目录
   await nev(`document.querySelector('.nas-crumb[data-crumb=""]').click(); true`);
-  await waitFor(nev, `window.__mpcqNas.state.browse.path === '' && !window.__mpcqNas.state.browse.loading`, 8000);
+  await waitFor(nev, `window.__mpvqNas.state.browse.path === '' && !window.__mpvqNas.state.browse.loading`, 8000);
   await clickRowByName(nev, '空目录');
-  const emptyFolder = await waitFor(nev, `window.__mpcqNas.state.browse.path === '空目录' && !window.__mpcqNas.state.browse.loading && document.getElementById('nas-content').textContent.includes('此文件夹为空')`, 8000);
+  const emptyFolder = await waitFor(nev, `window.__mpvqNas.state.browse.path === '空目录' && !window.__mpvqNas.state.browse.loading && document.getElementById('nas-content').textContent.includes('此文件夹为空')`, 8000);
   check('空文件夹显示空状态提示', !!emptyFolder);
 
   // 语言切换
-  await mev(`window.mpcq.previewLanguage('en-US'); true`);
+  await mev(`window.mpvq.previewLanguage('en-US'); true`);
   const enText = await waitFor(nev, `document.getElementById('nas-content').textContent.includes('This folder is empty') && document.body.textContent.includes('Saved storage') && document.body.textContent.includes('Play all')`, 6000);
   check('切换到英文后 NAS 窗口界面同步翻译', !!enText, (await nev(`document.getElementById('nas-content').textContent`))?.replace(/\s+/g, ' ').slice(0, 120));
-  await mev(`window.mpcq.previewLanguage('zh-CN'); true`);
+  await mev(`window.mpvq.previewLanguage('zh-CN'); true`);
   const zhText = await waitFor(nev, `document.getElementById('nas-content').textContent.includes('此文件夹为空') && document.body.textContent.includes('播放全部')`, 6000);
   check('切回中文后界面恢复中文', !!zhText);
 
   // 返回根目录 → 进入电影 → 播放含空格/中文视频
   await nev(`document.querySelector('.nas-crumb[data-crumb=""]').click(); true`);
-  await waitFor(nev, `window.__mpcqNas.state.browse.path === '' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 5`, 8000);
+  await waitFor(nev, `window.__mpvqNas.state.browse.path === '' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 5`, 8000);
   await clickRowByName(nev, '电影');
-  await waitFor(nev, `window.__mpcqNas.state.browse.path === '电影' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 8000);
+  await waitFor(nev, `window.__mpvqNas.state.browse.path === '电影' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 8000);
   await clickRowByName(nev, '测试 视频.mp4');
   const nasClosed1 = await waitNasClosed(8000);
   check('点击媒体文件播放后 NAS 窗口自动关闭', nasClosed1);
-  const videoPathOk = await waitFor(mev, `window.mpcq.mpv('get_property',['path']).then(p=>String(p||'').includes('/dav/') && String(p||'').includes('.mp4'))`, 12000);
-  check('视频通过本机代理地址送入 mpv', !!videoPathOk, await mev(`window.mpcq.mpv('get_property',['path']).then(p=>String(p||''))`));
+  const videoPathOk = await waitFor(mev, `window.mpvq.mpv('get_property',['path']).then(p=>String(p||'').includes('/dav/') && String(p||'').includes('.mp4'))`, 12000);
+  check('视频通过本机代理地址送入 mpv', !!videoPathOk, await mev(`window.mpvq.mpv('get_property',['path']).then(p=>String(p||''))`));
   let prevT = -1; let advanced = false;
   for (let i = 0; i < 50; i++) {
-    const t = await mev(`window.mpcq.mpv('get_property',['time-pos']).then(v=>typeof v==='number'?v:-1).catch(()=>-1)`);
+    const t = await mev(`window.mpvq.mpv('get_property',['time-pos']).then(v=>typeof v==='number'?v:-1).catch(()=>-1)`);
     if (typeof t === 'number' && t >= 0) {
       if (prevT >= 0 && t > prevT + 0.05) { advanced = true; break; }
       prevT = t;
@@ -383,45 +383,45 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
   check('播放列表/界面显示解码后的中文文件名', !!titleShown);
   const mediaLogs = davLog.filter(e => e.method === 'GET' && e.path === '/电影/测试 视频.mp4');
   check('代理转发携带 Authorization 与 Range（Range 且获得 206 支持）', mediaLogs.length > 0 && mediaLogs.every(e => e.auth && e.authOk) && mediaLogs.some(e => !!e.range), JSON.stringify(mediaLogs.slice(0, 3)));
-  const recentsAfterNas = json(await mev(`window.mpcq.getRecentFiles().then(l=>JSON.stringify(l||[]))`));
+  const recentsAfterNas = json(await mev(`window.mpvq.getRecentFiles().then(l=>JSON.stringify(l||[]))`));
   check('最近播放不记录 NAS 临时代理地址与 UNC 路径', Array.isArray(recentsAfterNas) && !recentsAfterNas.some(f => String(f).includes('127.0.0.1') || /^\\\\/.test(String(f))), JSON.stringify(recentsAfterNas));
 
   // 重新打开 NAS：会话恢复
-  await mev(`window.mpcq.nasOpen(); true`);
+  await mev(`window.mpvq.nasOpen(); true`);
   nasTarget = await openNasTarget();
   nasConn = await connect(nasTarget.webSocketDebuggerUrl);
   nev = makeEv(nasConn);
-  const restored = await waitFor(nev, `window.__mpcqNas && window.__mpcqNas.state.view === 'browse' && window.__mpcqNas.state.browse.path === '电影' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 10000);
-  check('重新打开 NAS 窗口恢复上次连接与目录路径', !!restored, json(await nev(`JSON.stringify(window.__mpcqNas && { v: window.__mpcqNas.state.view, p: window.__mpcqNas.state.browse.path })`)));
+  const restored = await waitFor(nev, `window.__mpvqNas && window.__mpvqNas.state.view === 'browse' && window.__mpvqNas.state.browse.path === '电影' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 10000);
+  check('重新打开 NAS 窗口恢复上次连接与目录路径', !!restored, json(await nev(`JSON.stringify(window.__mpvqNas && { v: window.__mpvqNas.state.view, p: window.__mpvqNas.state.browse.path })`)));
 
   // 播放整个文件夹（根目录 2 个视频）
   await nev(`document.querySelector('.nas-crumb[data-crumb=""]').click(); true`);
-  await waitFor(nev, `window.__mpcqNas.state.browse.path === '' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 5`, 8000);
+  await waitFor(nev, `window.__mpvqNas.state.browse.path === '' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 5`, 8000);
   await nev(`document.querySelector('.nas-toolbar [data-action="folder-play"]').click(); true`);
   const nasClosed2 = await waitNasClosed(8000);
-  const pl2ok = await waitFor(mev, `window.mpcq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[])).then(s=>s.includes('root-video.mp4') && s.includes('root-video2.mp4') && (JSON.parse(s)||[]).length===2)`, 12000);
-  const pl2 = json(await mev(`window.mpcq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[]))`));
+  const pl2ok = await waitFor(mev, `window.mpvq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[])).then(s=>s.includes('root-video.mp4') && s.includes('root-video2.mp4') && (JSON.parse(s)||[]).length===2)`, 12000);
+  const pl2 = json(await mev(`window.mpvq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[]))`));
   check('WebDAV 文件夹播放：替换播放列表为 2 个视频并关闭 NAS 窗口', nasClosed2 && !!pl2ok && pl2 && pl2.length === 2, JSON.stringify((pl2 || []).map(x => x.filename)));
 
   // 追加单个音频到播放列表 + 播放音频
-  await mev(`window.mpcq.nasOpen(); true`);
+  await mev(`window.mpvq.nasOpen(); true`);
   nasTarget = await openNasTarget();
   nasConn = await connect(nasTarget.webSocketDebuggerUrl);
   nev = makeEv(nasConn);
-  await waitFor(nev, `window.__mpcqNas && window.__mpcqNas.state.view === 'browse' && !window.__mpcqNas.state.browse.loading`, 10000);
+  await waitFor(nev, `window.__mpvqNas && window.__mpvqNas.state.view === 'browse' && !window.__mpvqNas.state.browse.loading`, 10000);
   await clickRowByName(nev, '音乐');
-  await waitFor(nev, `window.__mpcqNas.state.browse.path === '音乐' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 8000);
+  await waitFor(nev, `window.__mpvqNas.state.browse.path === '音乐' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length > 0`, 8000);
   await nev(`(()=>{ const row=[...document.querySelectorAll('.nas-row')].find(x=>x.querySelector('.nas-row-name')?.textContent==='测试音频.wav'); if(!row) return false; const btn=row.querySelector('[data-row-action="file-append"]'); if(!btn) return false; btn.click(); return true; })()`);
   const appendToast = await waitFor(nev, `document.getElementById('nas-toast').textContent.includes('已加入播放列表') && document.getElementById('nas-toast').textContent.includes('测试音频.wav')`, 5000);
-  const pl3ok = await waitFor(mev, `window.mpcq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[])).then(s=>(JSON.parse(s)||[]).length===3)`, 6000);
+  const pl3ok = await waitFor(mev, `window.mpvq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[])).then(s=>(JSON.parse(s)||[]).length===3)`, 6000);
   check('音频文件可单独追加到播放列表（保留现有队列）', !!appendToast && !!pl3ok, appendToast);
   // 点击音频行直接播放
   await clickRowByName(nev, '测试音频.wav');
   const nasClosed3 = await waitNasClosed(8000);
-  const audioPathOk = await waitFor(mev, `window.mpcq.mpv('get_property',['path']).then(p=>String(p||'').includes('/dav/') && String(p||'').toLowerCase().includes('.wav'))`, 12000);
+  const audioPathOk = await waitFor(mev, `window.mpvq.mpv('get_property',['path']).then(p=>String(p||'').includes('/dav/') && String(p||'').toLowerCase().includes('.wav'))`, 12000);
   let at1 = -1, audioAdvanced = false;
   for (let i = 0; i < 50; i++) {
-    const t = await mev(`window.mpcq.mpv('get_property',['time-pos']).then(v=>typeof v==='number'?v:-1).catch(()=>-1)`);
+    const t = await mev(`window.mpvq.mpv('get_property',['time-pos']).then(v=>typeof v==='number'?v:-1).catch(()=>-1)`);
     if (typeof t === 'number' && t >= 0) {
       if (at1 >= 0 && t > at1 + 0.05) { audioAdvanced = true; break; }
       at1 = t;
@@ -429,22 +429,22 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
     await sleep(200);
   }
   const audioLogs = davLog.filter(e => e.method === 'GET' && e.path === '/音乐/测试音频.wav');
-  const audioProps = await mev(`window.mpcq.getProps(['pause','duration','time-pos','idle-active']).then(p=>JSON.stringify(p))`);
+  const audioProps = await mev(`window.mpvq.getProps(['pause','duration','time-pos','idle-active']).then(p=>JSON.stringify(p))`);
   check('WebDAV 音频通过代理实际播放并前进', nasClosed3 && !!audioPathOk && audioAdvanced && audioLogs.length > 0 && audioLogs.every(e => e.auth && e.authOk), 'time-pos=' + at1 + ' closed=' + nasClosed3 + ' pathOk=' + !!audioPathOk + ' logs=' + audioLogs.length + ' auth=' + audioLogs.every(e => e.auth && e.authOk) + ' props=' + audioProps);
 
   // ---------- 4. 后端接口级校验（主窗口调用） ----------
   const connId = listFromMain[0].id;
   const apiChecks = JSON.parse(await mev(`(async()=>{
     const out = {};
-    out.badSmb = await window.mpcq.nasTest({ protocol:'smb', host:'127.0.0.1', share:'mpcq_no_such_share_xyz' });
-    out.badScheme = await window.mpcq.nasTest({ protocol:'webdav', url:'ftp://example.com/dav' });
-    out.emptyUrl = await window.mpcq.nasTest({ protocol:'webdav', url:'' });
-    out.badHost = await window.mpcq.nasSave({ protocol:'smb', host:'bad host', share:'x' });
-    out.badShare = await window.mpcq.nasSave({ protocol:'smb', host:'127.0.0.1', share:'a/b' });
-    out.embedCred = await window.mpcq.nasTest({ protocol:'webdav', url:'http://${USER}:${PASS}@127.0.0.1:${davPort}', username:'', password:'' });
-    out.redirect = await window.mpcq.nasTest({ protocol:'webdav', url:'http://127.0.0.1:${davPort}/bounce', username:'${USER}', password:'${PASS}' });
-    out.missing = await window.mpcq.nasBrowse(${JSON.stringify(connId)}, '不存在');
-    out.traversal = await window.mpcq.nasBrowse(${JSON.stringify(connId)}, '../secret');
+    out.badSmb = await window.mpvq.nasTest({ protocol:'smb', host:'127.0.0.1', share:'mpvq_no_such_share_xyz' });
+    out.badScheme = await window.mpvq.nasTest({ protocol:'webdav', url:'ftp://example.com/dav' });
+    out.emptyUrl = await window.mpvq.nasTest({ protocol:'webdav', url:'' });
+    out.badHost = await window.mpvq.nasSave({ protocol:'smb', host:'bad host', share:'x' });
+    out.badShare = await window.mpvq.nasSave({ protocol:'smb', host:'127.0.0.1', share:'a/b' });
+    out.embedCred = await window.mpvq.nasTest({ protocol:'webdav', url:'http://${USER}:${PASS}@127.0.0.1:${davPort}', username:'', password:'' });
+    out.redirect = await window.mpvq.nasTest({ protocol:'webdav', url:'http://127.0.0.1:${davPort}/bounce', username:'${USER}', password:'${PASS}' });
+    out.missing = await window.mpvq.nasBrowse(${JSON.stringify(connId)}, '不存在');
+    out.traversal = await window.mpvq.nasBrowse(${JSON.stringify(connId)}, '../secret');
     return JSON.stringify(out);
   })()`));
   check('SMB 共享不存在时返回友好错误', apiChecks.badSmb && apiChecks.badSmb.ok === false && /SMB|共享|路径/.test(apiChecks.badSmb.error || ''), JSON.stringify(apiChecks.badSmb));
@@ -457,23 +457,23 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 
   // 清除密码的语义（临时连接）
   const clearPw = JSON.parse(await mev(`(async()=>{
-    const r1 = await window.mpcq.nasSave({ protocol:'webdav', name:'临时测试', url:'${DAV_URL}', username:'${USER}', password:'${PASS}' });
+    const r1 = await window.mpvq.nasSave({ protocol:'webdav', name:'临时测试', url:'${DAV_URL}', username:'${USER}', password:'${PASS}' });
     const id = r1.connection && r1.connection.id;
-    const r2 = await window.mpcq.nasSave({ id, protocol:'webdav', name:'临时测试', url:'${DAV_URL}', username:'${USER}', password:'', clearPassword:true });
-    const t = await window.mpcq.nasTest({ id, protocol:'webdav', url:'${DAV_URL}', username:'${USER}', password:'' });
-    await window.mpcq.nasDelete(id);
+    const r2 = await window.mpvq.nasSave({ id, protocol:'webdav', name:'临时测试', url:'${DAV_URL}', username:'${USER}', password:'', clearPassword:true });
+    const t = await window.mpvq.nasTest({ id, protocol:'webdav', url:'${DAV_URL}', username:'${USER}', password:'' });
+    await window.mpvq.nasDelete(id);
     return JSON.stringify({ r1, r2, t });
   })()`));
   check('clearPassword 可清除已保存密码，随后测试连接失败', clearPw.r1 && clearPw.r1.ok && clearPw.r1.connection.hasPassword === true && clearPw.r2 && clearPw.r2.ok && clearPw.r2.connection.hasPassword === false && clearPw.t && clearPw.t.ok === false, JSON.stringify(clearPw.t));
 
   // ---------- 5. SMB 界面流程 ----------
-  await mev(`window.mpcq.nasOpen(); true`);
+  await mev(`window.mpvq.nasOpen(); true`);
   nasTarget = await openNasTarget();
   nasConn = await connect(nasTarget.webSocketDebuggerUrl);
   nev = makeEv(nasConn);
-  await waitFor(nev, `window.__mpcqNas && window.__mpcqNas.state.view === 'browse' && !window.__mpcqNas.state.browse.loading`, 10000);
+  await waitFor(nev, `window.__mpvqNas && window.__mpvqNas.state.view === 'browse' && !window.__mpvqNas.state.browse.loading`, 10000);
   await nev(`document.getElementById('nas-add-btn').click(); true`);
-  await waitFor(nev, `window.__mpcqNas.state.view === 'form' && !!document.getElementById('nas-f-host')`, 4000);
+  await waitFor(nev, `window.__mpvqNas.state.view === 'form' && !!document.getElementById('nas-f-host')`, 4000);
   await setField('name', '本地SMB');
   await setField('host', '127.0.0.1');
   await setField('share', SMB_SHARE);
@@ -481,7 +481,7 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
   const smbTestMsg = await waitFor(nev, `(()=>{ const el=document.getElementById('nas-form-msg'); return el && el.classList.contains('ok') ? el.textContent : ''; })()`, 12000);
   check('SMB 连接测试成功', !!smbTestMsg && smbTestMsg.includes('连接成功'), smbTestMsg);
   await nev(`document.querySelector('[data-action="save"]').click(); true`);
-  const smbReady = await waitFor(nev, `window.__mpcqNas.state.view === 'browse' && !window.__mpcqNas.state.browse.loading && [...document.querySelectorAll('.nas-row-name')].some(e=>e.textContent==='ffmpeg-test.mp4')`, 12000);
+  const smbReady = await waitFor(nev, `window.__mpvqNas.state.view === 'browse' && !window.__mpvqNas.state.browse.loading && [...document.querySelectorAll('.nas-row-name')].some(e=>e.textContent==='ffmpeg-test.mp4')`, 12000);
   const smbNames = json(await nev(`JSON.stringify([...document.querySelectorAll('.nas-row-name')].map(e=>e.textContent))`));
   check('SMB 共享目录浏览（文件夹优先，过滤非媒体文件）', !!smbReady && smbNames && smbNames[0] === '子目录' && smbNames.includes('ffmpeg-test.mp4') && smbNames.length === 2, JSON.stringify(smbNames));
   const sideCount = json(await nev(`JSON.stringify([...document.querySelectorAll('.nas-conn-name')].map(e=>e.textContent))`));
@@ -489,14 +489,14 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
 
   // 进入子目录播放 UNC
   await clickRowByName(nev, '子目录');
-  const subReady = await waitFor(nev, `window.__mpcqNas.state.browse.path === '子目录' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 1`, 10000);
+  const subReady = await waitFor(nev, `window.__mpvqNas.state.browse.path === '子目录' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 1`, 10000);
   await clickRowByName(nev, 'ffmpeg-test2.mp4');
   const nasClosed4 = await waitNasClosed(8000);
-  const uncPathOk = await waitFor(mev, `window.mpcq.mpv('get_property',['path']).then(p=>String(p||'')==='\\\\\\\\127.0.0.1\\\\${SMB_SHARE}\\\\子目录\\\\ffmpeg-test2.mp4')`, 12000);
-  const uncPath = await mev(`window.mpcq.mpv('get_property',['path']).then(p=>String(p||''))`);
+  const uncPathOk = await waitFor(mev, `window.mpvq.mpv('get_property',['path']).then(p=>String(p||'')==='\\\\\\\\127.0.0.1\\\\${SMB_SHARE}\\\\子目录\\\\ffmpeg-test2.mp4')`, 12000);
+  const uncPath = await mev(`window.mpvq.mpv('get_property',['path']).then(p=>String(p||''))`);
   let ut1 = -1, uncAdvanced = false;
   for (let i = 0; i < 50; i++) {
-    const t = await mev(`window.mpcq.mpv('get_property',['time-pos']).then(v=>typeof v==='number'?v:-1).catch(()=>-1)`);
+    const t = await mev(`window.mpvq.mpv('get_property',['time-pos']).then(v=>typeof v==='number'?v:-1).catch(()=>-1)`);
     if (typeof t === 'number' && t >= 0) {
       if (ut1 >= 0 && t > ut1 + 0.05) { uncAdvanced = true; break; }
       ut1 = t;
@@ -506,57 +506,57 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
   check('SMB 媒体文件以 UNC 路径直接播放并前进', nasClosed4 && !!subReady && !!uncPathOk && uncAdvanced, uncPath + ' time-pos=' + ut1);
 
   // 重开会话恢复 SMB + 返回上级 + 文件夹播放
-  await mev(`window.mpcq.nasOpen(); true`);
+  await mev(`window.mpvq.nasOpen(); true`);
   nasTarget = await openNasTarget();
   nasConn = await connect(nasTarget.webSocketDebuggerUrl);
   nev = makeEv(nasConn);
-  const smbRestored = await waitFor(nev, `window.__mpcqNas && window.__mpcqNas.state.view === 'browse' && window.__mpcqNas.state.browse.path === '子目录' && window.__mpcqNas.state.activeId && window.__mpcqNas.state.connections.length === 2 && !window.__mpcqNas.state.browse.loading`, 10000);
+  const smbRestored = await waitFor(nev, `window.__mpvqNas && window.__mpvqNas.state.view === 'browse' && window.__mpvqNas.state.browse.path === '子目录' && window.__mpvqNas.state.activeId && window.__mpvqNas.state.connections.length === 2 && !window.__mpvqNas.state.browse.loading`, 10000);
   check('SMB 会话恢复上次连接与子目录', !!smbRestored);
   await nev(`document.querySelector('.nas-toolbar [data-action="up"]').click(); true`);
-  const upReady = await waitFor(nev, `window.__mpcqNas.state.browse.path === '' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 2`, 10000);
+  const upReady = await waitFor(nev, `window.__mpvqNas.state.browse.path === '' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-row').length === 2`, 10000);
   await nev(`document.querySelector('.nas-toolbar [data-action="folder-play"]').click(); true`);
   const nasClosed5 = await waitNasClosed(8000);
-  const smbPlOk = await waitFor(mev, `window.mpcq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[])).then(s=>{ const a=JSON.parse(s)||[]; return a.length===1 && String(a[0].filename).includes('ffmpeg-test.mp4') && !String(a[0].filename).includes('ffmpeg-test2'); })`, 12000);
-  check('SMB 文件夹播放：替换为共享根目录视频并返回上级正常', !!upReady && nasClosed5 && !!smbPlOk, await mev(`window.mpcq.mpv('get_property',['playlist']).then(pl=>JSON.stringify((pl||[]).map(x=>x.filename)))`));
+  const smbPlOk = await waitFor(mev, `window.mpvq.mpv('get_property',['playlist']).then(pl=>JSON.stringify(pl||[])).then(s=>{ const a=JSON.parse(s)||[]; return a.length===1 && String(a[0].filename).includes('ffmpeg-test.mp4') && !String(a[0].filename).includes('ffmpeg-test2'); })`, 12000);
+  check('SMB 文件夹播放：替换为共享根目录视频并返回上级正常', !!upReady && nasClosed5 && !!smbPlOk, await mev(`window.mpvq.mpv('get_property',['playlist']).then(pl=>JSON.stringify((pl||[]).map(x=>x.filename)))`));
 
   // ---------- 6. 编辑留空密码 / 删除 ----------
-  await mev(`window.mpcq.nasOpen(); true`);
+  await mev(`window.mpvq.nasOpen(); true`);
   nasTarget = await openNasTarget();
   nasConn = await connect(nasTarget.webSocketDebuggerUrl);
   nev = makeEv(nasConn);
-  await waitFor(nev, `window.__mpcqNas && window.__mpcqNas.state.view === 'browse' && !window.__mpcqNas.state.browse.loading && document.querySelectorAll('.nas-conn').length === 2`, 10000);
+  await waitFor(nev, `window.__mpvqNas && window.__mpvqNas.state.view === 'browse' && !window.__mpvqNas.state.browse.loading && document.querySelectorAll('.nas-conn').length === 2`, 10000);
   // 点击侧边栏 WebDAV 连接（名字为默认 host:port）
   await nev(`(()=>{ const rows=[...document.querySelectorAll('.nas-conn')]; const r=rows.find(x=>x.querySelector('.nas-conn-sub')?.textContent.includes('WEBDAV')); if(!r) return false; r.click(); return true; })()`);
-  await waitFor(nev, `window.__mpcqNas.state.browse.loading === false && document.querySelectorAll('.nas-row').length === 5`, 10000);
+  await waitFor(nev, `window.__mpvqNas.state.browse.loading === false && document.querySelectorAll('.nas-row').length === 5`, 10000);
   // 点开 WebDAV 连接编辑
   await nev(`(()=>{ const rows=[...document.querySelectorAll('.nas-conn')]; const r=rows.find(x=>x.querySelector('.nas-conn-sub')?.textContent.includes('WEBDAV')); if(!r) return false; r.querySelector('.nas-conn-edit').click(); return true; })()`);
-  const editForm = json(await nev(`JSON.stringify({ mode: window.__mpcqNas.state.form && window.__mpcqNas.state.form.mode, hasPassword: window.__mpcqNas.state.form && window.__mpcqNas.state.form.hasPassword, pwVal: (document.querySelector('[data-field="password"]')||{}).value, pwPh: (document.querySelector('[data-field="password"]')||{}).placeholder || '', clear: document.body.textContent.includes('清除已保存的密码'), del: document.body.textContent.includes('删除') })`));
+  const editForm = json(await nev(`JSON.stringify({ mode: window.__mpvqNas.state.form && window.__mpvqNas.state.form.mode, hasPassword: window.__mpvqNas.state.form && window.__mpvqNas.state.form.hasPassword, pwVal: (document.querySelector('[data-field="password"]')||{}).value, pwPh: (document.querySelector('[data-field="password"]')||{}).placeholder || '', clear: document.body.textContent.includes('清除已保存的密码'), del: document.body.textContent.includes('删除') })`));
   check('编辑已保存连接：密码留空、显示保留密码提示与清除选项', editForm && editForm.mode === 'edit' && editForm.hasPassword === true && editForm.pwVal === '' && /留空/.test(editForm.pwPh) && editForm.clear && editForm.del, JSON.stringify(editForm));
   await setField('name', '家里的 NAS');
   await nev(`document.querySelector('[data-action="save"]').click(); true`);
-  const renamed = await waitFor(nev, `window.__mpcqNas.state.view === 'browse' && !window.__mpcqNas.state.browse.loading && document.body.textContent.includes('家里的 NAS')`, 10000);
+  const renamed = await waitFor(nev, `window.__mpvqNas.state.view === 'browse' && !window.__mpvqNas.state.browse.loading && document.body.textContent.includes('家里的 NAS')`, 10000);
   const dvConn = listFromMain[0].id;
-  const keepTest = json(await mev(`window.mpcq.nasTest({ id:${JSON.stringify(dvConn)}, protocol:'webdav', url:'${DAV_URL}', username:'${USER}', password:'' }).then(r=>JSON.stringify(r))`));
+  const keepTest = json(await mev(`window.mpvq.nasTest({ id:${JSON.stringify(dvConn)}, protocol:'webdav', url:'${DAV_URL}', username:'${USER}', password:'' }).then(r=>JSON.stringify(r))`));
   const storeAfterEdit = readStore();
   const dvRaw = storeAfterEdit && storeAfterEdit.connections.find(c => c.id === dvConn);
   check('编辑名称且密码留空时沿用原密码（配置仍加密）', !!renamed && keepTest && keepTest.ok === true && dvRaw && /^[ep]:/.test(dvRaw.password) && dvRaw.name === '家里的 NAS', JSON.stringify(keepTest));
 
   // 删除 WebDAV（两次点击确认）
   await nev(`(()=>{ const rows=[...document.querySelectorAll('.nas-conn')]; const r=rows.find(x=>x.querySelector('.nas-conn-name')?.textContent==='家里的 NAS'); if(!r) return false; r.querySelector('.nas-conn-edit').click(); return true; })()`);
-  await waitFor(nev, `window.__mpcqNas.state.view === 'form' && window.__mpcqNas.state.form.mode === 'edit'`, 4000);
+  await waitFor(nev, `window.__mpvqNas.state.view === 'form' && window.__mpvqNas.state.form.mode === 'edit'`, 4000);
   await nev(`document.querySelector('[data-action="delete"]').click(); true`);
   const armed = await waitFor(nev, `(()=>{ const b=document.querySelector('[data-action="delete"]'); return b && b.textContent.includes('确认删除') ? b.textContent : ''; })()`, 3000);
   await nev(`document.querySelector('[data-action="delete"]').click(); true`);
-  const deleted = await waitFor(nev, `window.__mpcqNas.state.view === 'browse' && window.__mpcqNas.state.connections.length === 1 && document.querySelectorAll('.nas-conn').length === 1`, 10000);
+  const deleted = await waitFor(nev, `window.__mpvqNas.state.view === 'browse' && window.__mpvqNas.state.connections.length === 1 && document.querySelectorAll('.nas-conn').length === 1`, 10000);
   check('删除连接需要二次确认，删除后自动切换到剩余连接', !!armed && !!deleted, armed);
 
   // 删除剩余 SMB
   await nev(`(()=>{ const r=document.querySelector('.nas-conn'); if(!r) return false; r.querySelector('.nas-conn-edit').click(); return true; })()`);
-  await waitFor(nev, `window.__mpcqNas.state.view === 'form' && window.__mpcqNas.state.form.mode === 'edit'`, 4000);
+  await waitFor(nev, `window.__mpvqNas.state.view === 'form' && window.__mpvqNas.state.form.mode === 'edit'`, 4000);
   await nev(`document.querySelector('[data-action="delete"]').click(); true`);
   await sleep(200);
   await nev(`document.querySelector('[data-action="delete"]').click(); true`);
-  const allGone = await waitFor(nev, `window.__mpcqNas.state.view === 'empty' && window.__mpcqNas.state.connections.length === 0 && document.getElementById('nas-content').textContent.includes('没有保存的存储')`, 10000);
+  const allGone = await waitFor(nev, `window.__mpvqNas.state.view === 'empty' && window.__mpvqNas.state.connections.length === 0 && document.getElementById('nas-content').textContent.includes('没有保存的存储')`, 10000);
   const storeEmpty = readStore();
   check('删除全部连接后回到空状态且配置文件已清空', !!allGone && storeEmpty && Array.isArray(storeEmpty.connections) && storeEmpty.connections.length === 0, storeEmpty && storeEmpty.connections && storeEmpty.connections.length);
 
@@ -585,7 +585,7 @@ const json = s => { try { return JSON.parse(s); } catch (e) { return null; } };
   console.error('--- logs tail ---\n' + logs.slice(-2500));
   process.exitCode = 1;
 }).finally(async () => {
-  try { if (mainConn) { try { await mev(`window.mpcq.nasClose(); true`); } catch (e) {} } } catch (e) {}
+  try { if (mainConn) { try { await mev(`window.mpvq.nasClose(); true`); } catch (e) {} } } catch (e) {}
   await sleep(300);
   try { if (child && !exited) { child.kill(); } } catch (e) { /* ignore */ }
   try { davServer.close(); evilServer.close(); } catch (e) { /* ignore */ }

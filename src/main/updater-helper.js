@@ -8,7 +8,7 @@
  * 每次覆盖前把被替换的旧文件移到备份目录，任一步失败就回滚，避免把安装搞坏；
  * 失败回滚后同样会重新拉起旧版本播放器，让用户看到失败提示。
  *
- * 用法：MPC-Q.exe --helper updater-helper.js <appDir> <stagingDir> <statusFile> <mainPid> <exeName> <historyFile>
+ * 用法：MPV-Q.exe --helper updater-helper.js <appDir> <stagingDir> <statusFile> <mainPid> <exeName> <historyFile>
  */
 // Electron 的 fs 补丁会把 *.asar 当归档处理：只是 statSync/existsSync 一下 app.asar，
 // 就会打开该文件并持续占用句柄，导致随后 rename 备份 resources/app.asar 时 EBUSY。
@@ -105,7 +105,7 @@ async function launch(exe, cwd) {
   if (!fs.existsSync(exe)) return false;
   // 关键：helper 自身以 ELECTRON_RUN_AS_NODE=1 运行，若把该环境变量原样传给新进程，
   // 新启动的播放器会再次进入 Node 模式并立刻退出（表现为更新后没有自动重启）。
-  const env = { ...process.env, MPCQ_UPDATE_LAUNCHED: '1' };
+  const env = { ...process.env, MPVQ_UPDATE_LAUNCHED: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
   for (let i = 0; i < 12; i++) {
@@ -148,11 +148,11 @@ async function main() {
     return;
   }
 
-  const exe = path.join(appDir, exeName || 'MPC-Q.exe');
+  const exe = path.join(appDir, exeName || 'MPV-Q.exe');
   const files = walk(stagingDir, stagingDir).filter(f => !f.split(path.sep).includes('_backup') &&
-    path.basename(f) !== '.mpcq-ready' &&
-    !/(^|\/)MPC-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/i.test(f));
-  if (!files.includes(exeName || 'MPC-Q.exe')) {
+    path.basename(f) !== '.mpvq-ready' &&
+    !/(^|\/)MPV-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/i.test(f));
+  if (!files.includes(exeName || 'MPV-Q.exe')) {
     writeStatus({ phase: 'failed', error: '更新包不完整：缺少主程序' });
     await launch(exe, appDir);
     return;

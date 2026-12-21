@@ -235,7 +235,7 @@ class PlayerController {
       // 全屏时启用 mpv 原生 OSC；退出全屏恢复用户的 OSC 设置（不能无条件关掉）。
       this.api.mpv('set_property', ['osc', (data || this.showOsc) ? 'yes' : 'no']);
       // 全屏下 mpv 原生窗口会盖住主窗口里的侧栏，进入全屏时先收起侧栏并同步面板状态。
-      if (data && window.__mpcqPanels) window.__mpcqPanels.hideAll();
+      if (data && window.__mpvqPanels) window.__mpvqPanels.hideAll();
       setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
     } else if (type === 'playlist-changed') {
       if (Array.isArray(data)) this.state.playlist = data;
@@ -332,7 +332,7 @@ class PlayerController {
     this.el.muteIcon.classList.toggle('hidden', muted);
     this.el.mutedIcon.classList.toggle('hidden', !muted);
 
-    const title = s['media-title'] || (this.mediaLoaded ? '正在播放' : 'MPC-Q');
+    const title = s['media-title'] || (this.mediaLoaded ? '正在播放' : 'MPV-Q');
     if (this.el.mediaTitle.dataset.raw !== title) {
       this.el.mediaTitle.dataset.raw = title;
       this.el.mediaTitle.textContent = title;
@@ -509,7 +509,7 @@ class PlayerController {
     btn.title = window.t ? window.t(title) : title;
   }
 
-  fullscreen() { window.mpcq.windowAction('fullscreen'); }
+  fullscreen() { window.mpvq.windowAction('fullscreen'); }
   screenshot() {
     this.api.mpv('screenshot', ['video']).then(res => {
       if (res && res.error) this.showToast('截图失败: ' + res.error, 3000);

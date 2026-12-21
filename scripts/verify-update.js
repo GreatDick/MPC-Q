@@ -33,10 +33,10 @@ async function targetOf(timeout = 30000) { const end = Date.now() + timeout; whi
 
 let zipBuf = null;
 function makeZip() {
-  const zipPath = path.join(os.tmpdir(), 'mpcq-verify-update.zip');
+  const zipPath = path.join(os.tmpdir(), 'mpvq-verify-update.zip');
   // 用 Python zipfile 通过命令行生成（Windows 无内置 zip 命令）
   const { execFileSync } = require('child_process');
-  const py = 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],"w",zipfile.ZIP_DEFLATED); z.writestr("MPC-Q.exe",b"FAKE"); z.writestr("resources/app.asar",b"ASAR"); z.close()';
+  const py = 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],"w",zipfile.ZIP_DEFLATED); z.writestr("MPV-Q.exe",b"FAKE"); z.writestr("resources/app.asar",b"ASAR"); z.close()';
   execFileSync('python', ['-c', py, zipPath], { stdio: 'ignore' });
   zipBuf = fs.readFileSync(zipPath);
   try { fs.unlinkSync(zipPath); } catch (e) {}
@@ -48,11 +48,11 @@ function startMock() {
       if (req.url.includes('/releases/latest')) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          tag_name: 'v9.9.9', name: 'MPC-Q 9.9.9', body: '测试更新说明', published_at: '2026-12-08T00:00:00Z', html_url: 'https://github.com/GreatDick/MPC-Q/releases/tag/v9.9.9',
+          tag_name: 'v9.9.9', name: 'MPV-Q 9.9.9', body: '测试更新说明', published_at: '2026-12-08T00:00:00Z', html_url: 'https://github.com/GreatDick/MPV-Q/releases/tag/v9.9.9',
           assets: [
-            { name: 'MPC-Q-9.9.9-win-x64.zip', browser_download_url: `http://127.0.0.1:${PORT}/dl/x64`, size: zipBuf.length },
-            { name: 'MPC-Q-9.9.9-win-x86.zip', browser_download_url: `http://127.0.0.1:${PORT}/dl/x86`, size: zipBuf.length },
-            { name: 'MPC-Q-9.9.9-checksums.txt', browser_download_url: `http://127.0.0.1:${PORT}/dl/txt`, size: 1 }
+            { name: 'MPV-Q-9.9.9-win-x64.zip', browser_download_url: `http://127.0.0.1:${PORT}/dl/x64`, size: zipBuf.length },
+            { name: 'MPV-Q-9.9.9-win-x86.zip', browser_download_url: `http://127.0.0.1:${PORT}/dl/x86`, size: zipBuf.length },
+            { name: 'MPV-Q-9.9.9-checksums.txt', browser_download_url: `http://127.0.0.1:${PORT}/dl/txt`, size: 1 }
           ]
         }));
       } else if (req.url.startsWith('/dl/')) {
@@ -69,15 +69,15 @@ function startMock() {
   const historyBackup = fs.existsSync(updater.HISTORY_FILE) ? fs.readFileSync(updater.HISTORY_FILE, 'utf8') : null;
   makeZip();
   const server = await startMock();
-  process.env.MPCQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}`;
+  process.env.MPVQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}`;
   // 纯函数：版本比较 / 架构选包
   check('版本比较正确', updater.compareVersions('v9.9.9', '1.7.3') > 0 && updater.compareVersions('1.7.3', '9.9.9') < 0,
     `${updater.compareVersions('9.9.9','1.7.3')} / ${updater.compareVersions('1.7.3','9.9.9')}`);
-  check('架构包命名正确', updater.assetNameFor('x64', '9.9.9') === 'MPC-Q-9.9.9-win-x64.zip' && updater.assetNameFor('ia32', '9.9.9') === 'MPC-Q-9.9.9-win-x86.zip', '');
+  check('架构包命名正确', updater.assetNameFor('x64', '9.9.9') === 'MPV-Q-9.9.9-win-x64.zip' && updater.assetNameFor('ia32', '9.9.9') === 'MPV-Q-9.9.9-win-x86.zip', '');
 
   // 持久化更新历史：路径必须在配置目录（APPDATA），不是临时目录
   const appdata = process.env.APPDATA || '';
-  check('历史文件位于配置目录', updater.HISTORY_FILE.startsWith(path.join(appdata, 'MPC-Q')) &&
+  check('历史文件位于配置目录', updater.HISTORY_FILE.startsWith(path.join(appdata, 'MPV-Q')) &&
     !updater.HISTORY_FILE.startsWith(os.tmpdir()), updater.HISTORY_FILE);
   try {
     updater.appendHistory({ from: '1.7.1', to: '1.7.2', result: 'success', files: 88 });
@@ -92,7 +92,7 @@ function startMock() {
   try {
     const info = await updater.checkUpdate('1.7.3', process.arch);
     check('检测到新版本', info.available && info.version === '9.9.9', JSON.stringify({ available: info.available, version: info.version }));
-    check('按架构选中正确安装包', info.asset && info.asset.name === `MPC-Q-9.9.9-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`, JSON.stringify(info.asset));
+    check('按架构选中正确安装包', info.asset && info.asset.name === `MPV-Q-9.9.9-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`, JSON.stringify(info.asset));
   } catch (e) { check('检测新版本无异常', false, e.message); }
 
   // 下载大小不符必须拒绝
@@ -112,7 +112,7 @@ function startMock() {
   try { fs.unlinkSync(archive); } catch (e) {}
   try {
     const dir = await updater.prepare(info.version, info.asset, process.arch, () => {});
-    check('更新包下载解压到暂存目录', fs.existsSync(path.join(dir, 'MPC-Q.exe')), dir);
+    check('更新包下载解压到暂存目录', fs.existsSync(path.join(dir, 'MPV-Q.exe')), dir);
     updater.writeStatus({ phase: 'staged', version: info.version });
     const st = updater.readStatus();
     check('暂存状态可读写', st && st.phase === 'staged' && st.version === '9.9.9', JSON.stringify(st));
@@ -143,12 +143,12 @@ function startMock() {
   } catch (e) { check('SHA-256 工具无异常', false, e.stack || e.message); }
 
   // 启动 app，验证渲染层能读取更新状态与设置项
-  const settingsPath = path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json');
+  const settingsPath = path.join(process.env.APPDATA || '', 'MPV-Q', 'settings.json');
   const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-  env.MPCQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}`;
-  env.MPCQ_TEST_NO_DIALOG = '1';
+  env.MPVQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}`;
+  env.MPVQ_TEST_NO_DIALOG = '1';
   const exe = path.join(ROOT, 'node_modules/electron/dist/electron.exe');
   const child = spawn(exe, ['.', `--remote-debugging-port=${PORT + 1}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = ''; child.stdout.on('data', d => logs += d); child.stderr.on('data', d => logs += d);
@@ -157,12 +157,12 @@ function startMock() {
     check('应用可启动', !!t, t ? '' : logs.slice(-1200));
     if (t) {
       const ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-      for (let i = 0; i < 60; i++) { if (await ev(ws, `!!window.__mpcq && !!window.__mpcq.player`)) break; await sleep(300); }
-      const st = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.updateState()))()`);
+      for (let i = 0; i < 60; i++) { if (await ev(ws, `!!window.__mpvq && !!window.__mpvq.player`)) break; await sleep(300); }
+      const st = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.updateState()))()`);
       check('渲染层可读取更新状态', st && st.current === require(path.join(ROOT, 'package.json')).version, JSON.stringify(st));
-      const settings = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+      const settings = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getSettings()))()`);
       check('自动检查更新设置默认开启', settings && settings.general && settings.general.autoCheckUpdate === true, JSON.stringify(settings && settings.general && settings.general.autoCheckUpdate));
-      const state2 = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.updateState()))()`);
+      const state2 = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.updateState()))()`);
       check('渲染层能看到上次暂存状态', state2 && state2.lastResult && state2.lastResult.phase === 'staged', JSON.stringify(state2 && state2.lastResult));
       check('渲染层能读取持久化更新历史', state2 && Array.isArray(state2.history) &&
         state2.history.some(r => r.result === 'success' && r.to === '1.7.2' && r.files === 88),

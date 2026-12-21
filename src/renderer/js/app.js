@@ -1,7 +1,7 @@
 'use strict';
 /** 应用入口：装配播放器、设置面板、播放列表、快捷键与拖放。 */
 (function () {
-  const api = window.mpcq;
+  const api = window.mpvq;
   const player = new PlayerController(api);
   // 真实语言切换：读取配置里的界面语言，并接收设置窗口的即时预览通知。
   api.getSettings().then(s => window.i18n.setLanguage(s.general.language || 'zh-CN', false)).catch(() => {});
@@ -69,7 +69,7 @@
     if (!Array.isArray(list)) return;
     document.getElementById('playlist-count').textContent = String(list.length);
     // 统一由 panels.js 渲染列表项：面板已打开时原地刷新（不闪烁、不改变布局），未打开时只更新隐藏的列表内容。
-    if (window.__mpcqPanels) window.__mpcqPanels.updatePlaylist(list);
+    if (window.__mpvqPanels) window.__mpvqPanels.updatePlaylist(list);
   };
   player.onFileLoaded = () => { refreshRecent(); };
 
@@ -349,7 +349,7 @@
     if (Array.isArray(props.playlist)) player.onPlaylistChange(props.playlist);
   });
 
-  window.__mpcq = { player, settings: settingsProxy, api, contextMenu, showMediaInfo, toggleShortcuts };
+  window.__mpvq = { player, settings: settingsProxy, api, contextMenu, showMediaInfo, toggleShortcuts };
 })();
 
 function escapeHtml(str) {

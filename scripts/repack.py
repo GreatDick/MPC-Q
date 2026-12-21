@@ -11,8 +11,8 @@ with open(os.path.join(ROOT, 'package.json'), encoding='utf-8') as f:
     VERSION = json.load(f)['version']
 
 TARGETS = [
-    ('win-x64-unpacked/win-unpacked', f'MPC-Q-{VERSION}-win-x64.zip'),
-    ('win-ia32-unpacked/win-ia32-unpacked', f'MPC-Q-{VERSION}-win-x86.zip'),
+    ('win-x64-unpacked/win-unpacked', f'MPV-Q-{VERSION}-win-x64.zip'),
+    ('win-ia32-unpacked/win-ia32-unpacked', f'MPV-Q-{VERSION}-win-x86.zip'),
 ]
 
 # Microsoft Defender 会把官方 mingw 版 mpv 附带的 libcurl.dll（curl 8.20.0）

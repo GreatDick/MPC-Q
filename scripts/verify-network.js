@@ -56,9 +56,9 @@ async function findTarget(match, timeout = 30000) {
 /** 起一个本地 HTTP 服务，提供 MP4 与标准 HLS 播放列表 + TS 分片，做真实网络起播验证。 */
 async function startMediaServer() {
   // 生成 TS 片段只依赖编码能力，固定用随源码分发的 x64 mpv；
-  // MPCQ_MPV_EXE 是「被测播放器使用哪个 mpv」的开关，两者不要混用。
+  // MPVQ_MPV_EXE 是「被测播放器使用哪个 mpv」的开关，两者不要混用。
   const mpvExe = path.join(ROOT, 'vendor', 'mpv', 'x64', 'mpv.exe');
-  const tsPath = path.join(os.tmpdir(), 'mpcq-verify-hls-seg.ts');
+  const tsPath = path.join(os.tmpdir(), 'mpvq-verify-hls-seg.ts');
   if (fs.existsSync(tsPath)) { try { fs.unlinkSync(tsPath); } catch (e) {} }
   execFileSync(mpvExe, [
     MEDIA, '--no-config', '--no-audio', `--o=${tsPath.replace(/\\/g, '/')}`,
@@ -93,7 +93,7 @@ async function startMediaServer() {
  */
 async function startRtspServer(ts) {
   const sdp = [
-    'v=0', 'o=- 0 0 IN IP4 127.0.0.1', 's=MPC-Q RTSP verification',
+    'v=0', 'o=- 0 0 IN IP4 127.0.0.1', 's=MPV-Q RTSP verification',
     'c=IN IP4 0.0.0.0', 't=0 0', 'm=video 0 RTP/AVP 33',
     'a=rtpmap:33 MP2T/90000', 'a=control:track1', ''
   ].join('\r\n');
@@ -183,7 +183,7 @@ async function waitPlayback(ws) {
   let out = {};
   for (let i = 0; i < 40; i++) {
     await sleep(300);
-    out = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(['path','time-pos','pause'])))()`) || {};
+    out = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(['path','time-pos','pause'])))()`) || {};
     if (typeof out['time-pos'] === 'number' && out['time-pos'] > 0) return out;
   }
   return out;
@@ -245,12 +245,12 @@ async function waitPlayback(ws) {
   } catch (e) {
     check('本地流服务已就绪', false, e.stack || e.message);
   }
-  const settingsPath = path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json');
+  const settingsPath = path.join(process.env.APPDATA || '', 'MPV-Q', 'settings.json');
   const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-  env.MPCQ_TEST_NO_DIALOG = '1'; env.MPCQ_UPDATE_API_BASE = 'http://127.0.0.1:1';
-  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
-  const baseArgs = process.env.MPCQ_EXE ? [] : ['.'];
+  env.MPVQ_TEST_NO_DIALOG = '1'; env.MPVQ_UPDATE_API_BASE = 'http://127.0.0.1:1';
+  const exe = process.env.MPVQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const baseArgs = process.env.MPVQ_EXE ? [] : ['.'];
   const child = spawn(exe, [...baseArgs, `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
     { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
@@ -261,13 +261,13 @@ async function waitPlayback(ws) {
     if (main) {
       const ws = new WebSocket(main.webSocketDebuggerUrl);
       await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-      for (let i = 0; i < 60; i++) { if (await ev(ws, `!!window.__mpcq && !!window.__mpcq.player`)) break; await sleep(300); }
+      for (let i = 0; i < 60; i++) { if (await ev(ws, `!!window.__mpvq && !!window.__mpvq.player`)) break; await sleep(300); }
 
-      const conf = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+      const conf = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getSettings()))()`);
       check('网络设置默认存在', !!conf.network && conf.network.cache === 'auto' && conf.network.tlsVerify === true,
         JSON.stringify(conf.network));
 
-      const spec = await jev(ws, `JSON.stringify(window.__mpcq.contextMenu.build())`);
+      const spec = await jev(ws, `JSON.stringify(window.__mpvq.contextMenu.build())`);
       const fileMenu = Array.isArray(spec) ? spec.find(x => x.label === '文件') : null;
       const labels = fileMenu && Array.isArray(fileMenu.items) ? fileMenu.items.map(x => x.label) : [];
       check('右键文件菜单含打开网络地址', labels.some(x => /打开网络地址/.test(x)), JSON.stringify(labels.slice(0, 5)));
@@ -276,72 +276,72 @@ async function waitPlayback(ws) {
       check('中英文词条可用', i18n && i18n.a === 'Play' && i18n.b === 'Network', JSON.stringify(i18n));
 
       // 打开对话框
-      await ev(ws, `window.mpcq.openUrlDialog(false); true`);
+      await ev(ws, `window.mpvq.openUrlDialog(false); true`);
       const urlTarget = await findTarget(u => u.includes('url.html'), 12000);
       check('网络地址窗口可打开', !!urlTarget, urlTarget ? urlTarget.url : logs.slice(-600));
       if (urlTarget) {
         const wsU = new WebSocket(urlTarget.webSocketDebuggerUrl);
         await new Promise((r, j) => { wsU.onopen = r; wsU.onerror = j; });
-        for (let i = 0; i < 40; i++) { if (await ev(wsU, `!!window.__mpcqUrlDialog`)) break; await sleep(200); }
-        await ev(wsU, `window.__mpcqUrlDialog.input.value='example.com/live/index.m3u8'; window.__mpcqUrlDialog.submit(); true`);
+        for (let i = 0; i < 40; i++) { if (await ev(wsU, `!!window.__mpvqUrlDialog`)) break; await sleep(200); }
+        await ev(wsU, `window.__mpvqUrlDialog.input.value='example.com/live/index.m3u8'; window.__mpvqUrlDialog.submit(); true`);
         await sleep(700);
-        const dbg = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+        const dbg = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
         check('裸域名提交后补全 https 并交给 mpv',
           !!dbg.lastNetworkAction && dbg.lastNetworkAction.url === 'https://example.com/live/index.m3u8' &&
           dbg.lastNetworkAction.append === false, JSON.stringify(dbg.lastNetworkAction));
-        const closed = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+        const closed = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
         check('提交后对话框自动关闭', closed && closed.urlWindowOpen === false, JSON.stringify(closed && closed.urlWindowOpen));
       }
 
       // 追加模式
       // 用本地 RTSP 地址验证追加，避免向不存在的主机发起 DNS/RTMP 连接拖慢后续断言。
       const appendUrl = rtspUrl || 'rtsp://127.0.0.1:9333/live';
-      const appended = await jev(ws, `(async()=>{await window.mpcq.openUrl(${JSON.stringify(appendUrl)},true);return JSON.stringify((await window.mpcq.debugLayout()).lastNetworkAction)})()`);
+      const appended = await jev(ws, `(async()=>{await window.mpvq.openUrl(${JSON.stringify(appendUrl)},true);return JSON.stringify((await window.mpvq.debugLayout()).lastNetworkAction)})()`);
       check('网络地址可追加到播放列表', appended && appended.append === true && appended.url === appendUrl,
         JSON.stringify(appended));
 
       // 设置真实写入 mpv
-      await ev(ws, `(async()=>{await window.mpcq.setSettings({network:{headers:'Referer: https://example.com/\\nX-Token: abc',userAgent:'MPC-Q-Test',cache:'yes'}});return true})()`);
+      await ev(ws, `(async()=>{await window.mpvq.setSettings({network:{headers:'Referer: https://example.com/\\nX-Token: abc',userAgent:'MPV-Q-Test',cache:'yes'}});return true})()`);
       await sleep(400);
-      const props = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(['http-header-fields','user-agent','cache'])))()`);
+      const props = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(['http-header-fields','user-agent','cache'])))()`);
       const headers = Array.isArray(props['http-header-fields']) ? props['http-header-fields'] : [];
       check('请求头映射到 mpv', headers.some(h => /Referer: https:\/\/example\.com\//.test(h)) && headers.some(h => /X-Token: abc/.test(h)),
         JSON.stringify(headers));
       // mpv 把 yes 读回 true、no 读回 false（与 no 的读回行为一致）。
-      check('User-Agent 与缓存设置映射到 mpv', props['user-agent'] === 'MPC-Q-Test' && (props.cache === 'yes' || props.cache === true),
+      check('User-Agent 与缓存设置映射到 mpv', props['user-agent'] === 'MPV-Q-Test' && (props.cache === 'yes' || props.cache === true),
         JSON.stringify({ ua: props['user-agent'], cache: props.cache }));
 
       // ---- 真实网络起播（本地 HTTP 服务，不依赖公网）----
-      await ev(ws, `window.mpcq.openUrl('http://127.0.0.1:${MEDIA_PORT}/stream.mp4',false); true`);
+      await ev(ws, `window.mpvq.openUrl('http://127.0.0.1:${MEDIA_PORT}/stream.mp4',false); true`);
       const httpState = await waitPlayback(ws);
       check('HTTP 视频地址真实起播',
         typeof httpState['time-pos'] === 'number' && httpState['time-pos'] > 0 &&
         /127\.0\.0\.1/.test(httpState.path || ''), JSON.stringify(httpState));
 
-      await ev(ws, `window.mpcq.openUrl('http://127.0.0.1:${MEDIA_PORT}/index.m3u8',false); true`);
+      await ev(ws, `window.mpvq.openUrl('http://127.0.0.1:${MEDIA_PORT}/index.m3u8',false); true`);
       const hlsState = await waitPlayback(ws);
       check('HLS .m3u8 地址真实起播',
         typeof hlsState['time-pos'] === 'number' && hlsState['time-pos'] > 0 &&
         /index\.m3u8/.test(hlsState.path || ''), JSON.stringify(hlsState));
 
       // ---- RTSP 传输方式设置 ----
-      await ev(ws, `(async()=>{await window.mpcq.setSettings({network:{rtspTransport:'tcp',cache:'auto'}});return true})()`);
+      await ev(ws, `(async()=>{await window.mpvq.setSettings({network:{rtspTransport:'tcp',cache:'auto'}});return true})()`);
       await sleep(400);
-      const rtspProp = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(['rtsp-transport'])))()`);
+      const rtspProp = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(['rtsp-transport'])))()`);
       check('RTSP 传输方式映射到 mpv', rtspProp && rtspProp['rtsp-transport'] === 'tcp',
         JSON.stringify(rtspProp));
 
       // ---- RTSP 真实起播（本地服务器发送 RTP/TS）----
-      await ev(ws, `window.mpcq.openUrl(${JSON.stringify(rtspUrl)},false); true`);
+      await ev(ws, `window.mpvq.openUrl(${JSON.stringify(rtspUrl)},false); true`);
       const rtspState = await waitPlayback(ws);
       check('RTSP 地址真实起播',
         typeof rtspState['time-pos'] === 'number' && rtspState['time-pos'] > 0 &&
         /127\.0\.0\.1/.test(rtspState.path || ''), JSON.stringify(rtspState));
 
       // ---- RTMP 地址确实送达 mpv 并触发协议连接 ----
-      await ev(ws, `window.mpcq.openUrl(${JSON.stringify(rtmpUrl)},false); true`);
+      await ev(ws, `window.mpvq.openUrl(${JSON.stringify(rtmpUrl)},false); true`);
       await sleep(800);
-      const rtmpDbg = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+      const rtmpDbg = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
       check('RTMP 地址交给 mpv', rtmpDbg && rtmpDbg.lastNetworkAction && rtmpDbg.lastNetworkAction.url === rtmpUrl,
         JSON.stringify(rtmpDbg && rtmpDbg.lastNetworkAction));
       check('RTMP 触发真实协议连接', rtmpProbe && rtmpProbe.count() > 0,

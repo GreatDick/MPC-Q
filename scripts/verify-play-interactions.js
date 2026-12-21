@@ -66,11 +66,11 @@ async function targetOf(predicate, timeout = 30000) {
 }
 
 (async () => {
-  const env = { ...process.env, MPCQ_TEST_NO_DIALOG: '1' };
+  const env = { ...process.env, MPVQ_TEST_NO_DIALOG: '1' };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
-  const cwd = process.env.MPCQ_CWD || ROOT;
-  const baseArgs = process.env.MPCQ_EXE ? [] : ['.'];
+  const exe = process.env.MPVQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const cwd = process.env.MPVQ_CWD || ROOT;
+  const baseArgs = process.env.MPVQ_EXE ? [] : ['.'];
   const child = spawn(exe, [...baseArgs, `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
     { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
@@ -81,11 +81,11 @@ async function targetOf(predicate, timeout = 30000) {
     if (!target) throw new Error('main page missing: ' + logs.slice(-2000));
     ws = await openWs(target.webSocketDebuggerUrl);
     for (let i = 0; i < 60; i++) {
-      if (await ev(ws, 100 + i, `!!window.__mpcq && !!window.__mpcq.player`)) break;
+      if (await ev(ws, 100 + i, `!!window.__mpvq && !!window.__mpvq.player`)) break;
       await sleep(300);
     }
     await sleep(700);
-    const layout = await jev(ws, 110, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+    const layout = await jev(ws, 110, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     const mainHwnd = BigInt(layout.parentHwnd || '0');
 
     // 1. 音量滑块焦点框
@@ -101,21 +101,21 @@ async function targetOf(predicate, timeout = 30000) {
     // 2. 空闲双击 -> 有历史重播最近文件，无历史打开选择视频分支
     async function doubleClick(id) {
       for (let attempt = 0; attempt < 3; attempt++) {
-        await ev(ws, id, `window.mpcq.focusMain(); true`);
+        await ev(ws, id, `window.mpvq.focusMain(); true`);
         forceForeground(mainHwnd);
         await sleep(220);
-        await ev(ws, id + 1, `window.mpcq.simulateDoubleClick(); true`);
+        await ev(ws, id + 1, `window.mpvq.simulateDoubleClick(); true`);
         await sleep(700);
-        const state = await jev(ws, id + 2, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+        const state = await jev(ws, id + 2, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
         if (state.native.stats && Number(state.native.stats.dblclick) > 0) return state;
       }
-      return await jev(ws, id + 3, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+      return await jev(ws, id + 3, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     }
-    const emptyProps = await jev(ws, 120, `(async()=>JSON.stringify(await window.mpcq.getProps(['path'])))()`);
+    const emptyProps = await jev(ws, 120, `(async()=>JSON.stringify(await window.mpvq.getProps(['path'])))()`);
     // 直接从配置读取历史，避免依赖渲染层接口在 CDP 上下文里的返回值。
     let hasHistory = false;
     try {
-      const cfg = JSON.parse(fs.readFileSync(path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json'), 'utf8'));
+      const cfg = JSON.parse(fs.readFileSync(path.join(process.env.APPDATA || '', 'MPV-Q', 'settings.json'), 'utf8'));
       hasHistory = Array.isArray(cfg.playback && cfg.playback.recentFiles) && cfg.playback.recentFiles.length > 0;
     } catch (e) { /* 首次运行时没有配置文件 */ }
     const expectedAction = hasHistory ? 'replay' : 'open';
@@ -123,32 +123,32 @@ async function targetOf(predicate, timeout = 30000) {
     if (hasHistory) await sleep(1600);
     check('空闲双击按播放历史重播最近文件或打开选择框',
       !emptyProps.path && emptyDbl.lastDoubleClickAction === expectedAction,
-      `path=${JSON.stringify(emptyProps.path)} action=${emptyDbl.lastDoubleClickAction} hasHistory=${hasHistory} expected=${expectedAction}`);
+      `path=${JSON.stringify(emptyProps.path)} action=${emptyDbl.lastDoubleClickAction} hasHistory=${hasHistory} expected=${expectedAction} native=${JSON.stringify(emptyDbl.native && emptyDbl.native.stats)}`);
 
     // 3. 滚轮调音量（真实 OS 滚轮事件）
-    await ev(ws, 130, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}],false); true`);
+    await ev(ws, 130, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}],false); true`);
     await sleep(2500);
     let wheelOk = false, wheelDetail = '';
     for (let attempt = 0; attempt < 3 && !wheelOk; attempt++) {
-      await ev(ws, 131, `window.mpcq.mpv('set_property',['volume',50]); true`);
-      await ev(ws, 132, `window.mpcq.focusMain(); true`);
+      await ev(ws, 131, `window.mpvq.mpv('set_property',['volume',50]); true`);
+      await ev(ws, 132, `window.mpvq.focusMain(); true`);
       forceForeground(mainHwnd);
       await sleep(220);
-      await ev(ws, 133, `window.mpcq.simulateWheel(120); true`);
+      await ev(ws, 133, `window.mpvq.simulateWheel(120); true`);
       await sleep(600);
-      const st = await jev(ws, 134, `(async()=>{const p=await window.mpcq.getProps(['volume']);const d=await window.mpcq.debugLayout();return JSON.stringify({volume:p.volume,wheel:d.lastWheelAction})})()`);
+      const st = await jev(ws, 134, `(async()=>{const p=await window.mpvq.getProps(['volume']);const d=await window.mpvq.debugLayout();return JSON.stringify({volume:p.volume,wheel:d.lastWheelAction})})()`);
       wheelOk = st.volume > 50 && String(st.wheel || '').endsWith(':up');
       wheelDetail = JSON.stringify(st) + ' attempt=' + (attempt + 1);
     }
     check('播放区滚轮向上增大音量', wheelOk, wheelDetail);
 
     // 4. 用户停止后播放键恢复三角图标，并双击重播最近视频
-    await ev(ws, 139, `window.mpcq.mpv('set_property',['pause',false]); true`);
+    await ev(ws, 139, `window.mpvq.mpv('set_property',['pause',false]); true`);
     await sleep(250);
     await ev(ws, 140, `document.getElementById('btn-stop').click(); true`);
     await sleep(600);
-    const stoppedProps = await jev(ws, 141, `(async()=>JSON.stringify(await window.mpcq.getProps(['path'])))()`);
-    const stoppedLayout = await jev(ws, 142, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+    const stoppedProps = await jev(ws, 141, `(async()=>JSON.stringify(await window.mpvq.getProps(['path'])))()`);
+    const stoppedLayout = await jev(ws, 142, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     check('停止后没有正在播放的视频', !stoppedProps.path && stoppedLayout.stoppedByUser === true,
       `path=${JSON.stringify(stoppedProps.path)} stopped=${stoppedLayout.stoppedByUser}`);
     const stopIconState = await jev(ws, 147, `JSON.stringify((()=>{
@@ -161,7 +161,7 @@ async function targetOf(predicate, timeout = 30000) {
       JSON.stringify(stopIconState));
     const replayDbl = await doubleClick(143);
     await sleep(1800);
-    const afterReplay = await jev(ws, 146, `(async()=>JSON.stringify(await window.mpcq.getProps(['path'])))()`);
+    const afterReplay = await jev(ws, 146, `(async()=>JSON.stringify(await window.mpvq.getProps(['path'])))()`);
     check('停止后双击重新播放上一个视频',
       replayDbl.lastDoubleClickAction === 'replay' && !!afterReplay.path,
       `action=${replayDbl.lastDoubleClickAction} path=${JSON.stringify(afterReplay.path)}`);
@@ -169,10 +169,10 @@ async function targetOf(predicate, timeout = 30000) {
     // 5. 播放中双击切换暂停
     let pauseOk = false, pauseDetail = '';
     for (let attempt = 0; attempt < 3 && !pauseOk; attempt++) {
-      await ev(ws, 150, `window.mpcq.mpv('set_property',['pause',true]); window.mpcq.mpv('seek',[0,'absolute','exact']); true`);
+      await ev(ws, 150, `window.mpvq.mpv('set_property',['pause',true]); window.mpvq.mpv('seek',[0,'absolute','exact']); true`);
       await sleep(300);
       const st = await doubleClick(151);
-      const p = await jev(ws, 154, `(async()=>JSON.stringify((await window.mpcq.getProps(['pause'])).pause))()`);
+      const p = await jev(ws, 154, `(async()=>JSON.stringify((await window.mpvq.getProps(['pause'])).pause))()`);
       pauseOk = st.lastDoubleClickAction === 'pause' && p === false;
       pauseDetail = `action=${st.lastDoubleClickAction} pause=${p}`;
     }

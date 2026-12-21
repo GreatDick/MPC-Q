@@ -89,9 +89,9 @@ async function elemCenter(ws, id, selector) {
 (async () => {
   let wsM = null, wsS = null;
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
-  const cwd = process.env.MPCQ_CWD || ROOT;
-  const baseArgs = process.env.MPCQ_EXE ? [] : ['.'];
+  const exe = process.env.MPVQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const cwd = process.env.MPVQ_CWD || ROOT;
+  const baseArgs = process.env.MPVQ_EXE ? [] : ['.'];
   const child = spawn(exe, [...baseArgs, `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
     { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
@@ -101,18 +101,18 @@ async function elemCenter(ws, id, selector) {
     if (!main) throw new Error('main page missing: ' + logs.slice(-2000));
     const wsM = await openWs(main.webSocketDebuggerUrl);
     for (let i = 0; i < 60; i++) {
-      if (await ev(wsM, 100 + i, `!!(window.__mpcq && window.__mpcq.player)`)) break;
+      if (await ev(wsM, 100 + i, `!!(window.__mpvq && window.__mpvq.player)`)) break;
       await sleep(300);
     }
     await sleep(600);
 
     // 打开视频，确保有播放状态可测
-    await ev(wsM, 120, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}],false)`);
+    await ev(wsM, 120, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}],false)`);
     await sleep(2500);
 
     // ---------- 1. 窗口不铺满屏幕 ----------
     const win = await jev(wsM, 130, `(async()=>{
-      const d=await window.mpcq.debugLayout();
+      const d=await window.mpvq.debugLayout();
       return JSON.stringify({x:window.screenX,y:window.screenY,w:window.outerWidth,h:window.outerHeight,
         aw:screen.availWidth,ah:screen.availHeight,native:d.native&&d.native.container});
     })()`);
@@ -166,7 +166,7 @@ async function elemCenter(ws, id, selector) {
     // ---------- 4. 真实保存并关闭设置，焦点回到主窗口 ----------
     await cdpClick(wsS, 190, '#btn-settings-save');
     await sleep(1000);
-    const saved = await jev(wsM, 191, `(async()=>{const s=await window.mpcq.getSettings();return JSON.stringify({hwdec:s.video.hwdec})})()`);
+    const saved = await jev(wsM, 191, `(async()=>{const s=await window.mpvq.getSettings();return JSON.stringify({hwdec:s.video.hwdec})})()`);
     check('保存后设置写入主进程', saved.hwdec === afterVal, `saved=${saved.hwdec} expected=${afterVal}`);
     const closed = await targetOf(t => t.type === 'page' && t.url.includes('settings.html'), 2500);
     check('保存后设置窗口真正关闭', !closed, closed ? 'still open' : 'closed');
@@ -174,26 +174,26 @@ async function elemCenter(ws, id, selector) {
     check('关闭设置后主窗口重新获得焦点', mainFocus === true, String(mainFocus));
 
     // ---------- 4b. 播放器不得安装任何全局钩子 ----------
-    const hooks = await jev(wsM, 185, `(async()=>{const d=await window.mpcq.debugLayout();return JSON.stringify(d.hooks)})()`);
+    const hooks = await jev(wsM, 185, `(async()=>{const d=await window.mpvq.debugLayout();return JSON.stringify(d.hooks)})()`);
     check('未安装全局鼠标/键盘钩子', hooks.mouse === false && hooks.keyboard === false, JSON.stringify(hooks));
 
     // ---------- 5. 真实点击视频区后空格播放/暂停 ----------
     const layout = await jev(wsM, 210, `(async()=>{
-      const d=await window.mpcq.debugLayout();
+      const d=await window.mpvq.debugLayout();
       const r=d.videoRect;
       return JSON.stringify({x:window.screenX+(r.x+r.width/2),y:window.screenY+(r.y+r.height/2)});
     })()`);
     // 重新载入媒体，避免测试过程中短片已到末尾（keep-open 会立即把 pause 设回 true）。
-    await ev(wsM, 207, `window.mpcq.openFiles([${JSON.stringify(LONG_MEDIA)}],false)`);
+    await ev(wsM, 207, `window.mpvq.openFiles([${JSON.stringify(LONG_MEDIA)}],false)`);
     await sleep(1500);
-    await ev(wsM, 209, `window.mpcq.mpv('set_property',['pause',true])`);
+    await ev(wsM, 209, `window.mpvq.mpv('set_property',['pause',true])`);
     await sleep(400);
-    const pauseBefore = await ev(wsM, 211, `window.__mpcq.player.state.pause`);
+    const pauseBefore = await ev(wsM, 211, `window.__mpvq.player.state.pause`);
     await clickLeft(Math.round(layout.x), Math.round(layout.y));
     await sleep(450);
     pressKey(0x20);
     await sleep(900);
-    const pauseAfter = await ev(wsM, 212, `window.__mpcq.player.state.pause`);
+    const pauseAfter = await ev(wsM, 212, `window.__mpvq.player.state.pause`);
     check('点击视频后空格键播放/暂停有效', pauseBefore === true && pauseAfter === false,
       `before=${pauseBefore} after=${pauseAfter}`);
 

@@ -18,7 +18,7 @@ class ContextMenu {
   sub(label, items, enabled = true) { return { label: window.t(label), type: 'submenu', items, enabled }; }
 
   open(pos) {
-    if (window.__mpcqNoPopup) return; // 端到端测试用：只验证事件与菜单内容，不真的弹菜单
+    if (window.__mpvqNoPopup) return; // 端到端测试用：只验证事件与菜单内容，不真的弹菜单
     this.api.showContextMenu({ items: this.build(pos), x: pos && pos.x, y: pos && pos.y });
   }
 
@@ -76,7 +76,7 @@ class ContextMenu {
     const recentItems = recent.length
       ? recent.slice(0, 10).map((f, i) => {
         let label;
-        if (/^mpcq-nas:\/\//i.test(f)) {
+        if (/^mpvq-nas:\/\//i.test(f)) {
           try { label = decodeURIComponent(String(f).split('/').pop() || f); }
           catch (e) { label = String(f); }
         } else {
@@ -215,7 +215,7 @@ class ContextMenu {
       this.item('重新载入快捷键与设置', 'reload-config'),
       this.check('显示状态栏', 'statusbar', document.getElementById('statusbar').style.display !== 'none'),
       this.sep(),
-      this.item('关于 MPC-Q', 'about')
+      this.item('关于 MPV-Q', 'about')
     ];
 
     return items;

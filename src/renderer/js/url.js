@@ -1,7 +1,7 @@
 'use strict';
 /** 「打开网络地址」对话框：普通 DOM 输入，提交后交给主进程统一归一化并交给 mpv。 */
 (function () {
-  const api = window.mpcq;
+  const api = window.mpvq;
   if (!api) return;
   const input = document.getElementById('url-input');
   const errorEl = document.getElementById('url-error');
@@ -72,5 +72,5 @@
   });
   setTimeout(() => input.focus(), 60);
 
-  window.__mpcqUrlDialog = { input, appendBox, submit };
+  window.__mpvqUrlDialog = { input, appendBox, submit };
 })();

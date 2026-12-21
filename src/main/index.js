@@ -1,5 +1,5 @@
 'use strict';
-/** MPC-Q 主进程。 */
+/** MPV-Q 主进程。 */
 const { app, BrowserWindow, ipcMain, dialog, screen, shell, Menu, clipboard, nativeImage } = require('electron');
 const { spawn, execFileSync, spawnSync } = require('child_process');
 const path = require('path');
@@ -105,7 +105,7 @@ if (!gotLock) {
 } else {
   app.on('second-instance', (_event, argv) => {
     // argv[0] 是第二个实例的可执行文件本身（开发模式下还有 '.'），必须排除，
-    // 否则会把 MPC-Q.exe 当作媒体文件塞进播放列表。
+    // 否则会把 MPV-Q.exe 当作媒体文件塞进播放列表。
     const files = extractMediaArgs(argv, true);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -151,8 +151,8 @@ function configuredCorePath() {
 
 function platformMpv() {
   // 仅供测试：允许显式指定 mpv 可执行文件（例如验证 32 位外壳时借用另一架构的 mpv）。
-  if (process.env.MPCQ_MPV_EXE && fs.existsSync(process.env.MPCQ_MPV_EXE)) {
-    return process.env.MPCQ_MPV_EXE;
+  if (process.env.MPVQ_MPV_EXE && fs.existsSync(process.env.MPVQ_MPV_EXE)) {
+    return process.env.MPVQ_MPV_EXE;
   }
   const custom = configuredCorePath();
   if (!mpvCoreFallback && custom && fs.existsSync(custom) && /\.exe$/i.test(custom)) return custom;
@@ -298,7 +298,7 @@ function openSettingsWindow(section) {
     y: Math.min(Math.max(work.y, by), work.y + work.height - height),
     minWidth: 720,
     minHeight: 520,
-    title: '设置 — MPC-Q',
+    title: '设置 — MPV-Q',
     backgroundColor: '#101015',
     show: false,
     // 与主窗口一致使用无边框窗口：只有设置页内一个 ✕，不再出现原生标题栏 × + 页面 × 两组按钮。
@@ -404,7 +404,7 @@ function openNasWindow() {
     y: Math.min(Math.max(work.y, by), work.y + work.height - height),
     minWidth: 720,
     minHeight: 500,
-    title: '网络存储 — MPC-Q',
+    title: '网络存储 — MPV-Q',
     backgroundColor: '#101015',
     show: false,
     frame: false,
@@ -437,17 +437,17 @@ function closeNasWindow() {
 
 /** 播放地址对应的显示标题：WebDAV 代理地址解码后的文件名，或本地/UNC 路径文件名。 */
 function titleForPath(p) {
-  if (!p) return 'MPC-Q';
+  if (!p) return 'MPV-Q';
   if (nas.isNasProxyUrl(p)) {
     try {
       const base = path.posix.basename(new URL(p).pathname);
-      return decodeURIComponent(base) || 'MPC-Q';
-    } catch (e) { return 'MPC-Q'; }
+      return decodeURIComponent(base) || 'MPV-Q';
+    } catch (e) { return 'MPV-Q'; }
   }
   try {
     const base = path.basename(p);
-    return base || 'MPC-Q';
-  } catch (e) { return 'MPC-Q'; }
+    return base || 'MPV-Q';
+  } catch (e) { return 'MPV-Q'; }
 }
 
 function recentUrls() {
@@ -466,7 +466,7 @@ async function resolvePlayableRecent(entry) {
   if (!entry || typeof entry !== 'string') return '';
   const value = entry.trim();
   if (!value) return '';
-  if (/^mpcq-nas:\/\//i.test(value) || /^\\\\/.test(value)) {
+  if (/^mpvq-nas:\/\//i.test(value) || /^\\\\/.test(value)) {
     try {
       const res = await nas.resolveRecent(value);
       return res && res.ok && res.url ? res.url : '';
@@ -537,7 +537,7 @@ function layoutVideo() {
 function initMpv() {
   const exe = platformMpv();
   if (!fs.existsSync(exe)) {
-    dialog.showErrorBox('MPC-Q', `找不到 mpv 可执行文件：\n${exe}\n\n请先运行 npm run download:mpv。`);
+    dialog.showErrorBox('MPV-Q', `找不到 mpv 可执行文件：\n${exe}\n\n请先运行 npm run download:mpv。`);
     return;
   }
   videoContainer = new VideoContainer(mainWindow.getNativeWindowHandle());
@@ -882,16 +882,16 @@ function bindMpvEvents(controller) {
         }
       });
     }
-    // 播放区右键：走 mpv 自己的输入链路（mpcq_bridge.lua 的 forced MBTN_RIGHT binding）。
+    // 播放区右键：走 mpv 自己的输入链路（mpvq_bridge.lua 的 forced MBTN_RIGHT binding）。
     // Electron 进程收不到 mpv 视频窗口的真实鼠标消息，属性观察是唯一可靠的通道。
-    controller.observe('user-data/mpcq/ctxmenu', value => {
+    controller.observe('user-data/mpvq/ctxmenu', value => {
       if (controller !== mpv) return;
       if (value === undefined || value === null || value === '') return;
       const pos = cursorScreenPos() || undefined;
       notifyContextMenu(pos);
     });
     // 播放区滚轮由桥接脚本经 mpv 原生输入处理，属性仅用于验收诊断。
-    controller.observe('user-data/mpcq/wheel', value => {
+    controller.observe('user-data/mpvq/wheel', value => {
       if (controller !== mpv) return;
       if (value !== undefined && value !== null && value !== '') lastWheelAction = String(value);
     });
@@ -953,7 +953,7 @@ function bindMpvEvents(controller) {
       if (controller !== mpv) return;
       currentFile = p || '';
       stoppedByUser = false;
-      // 最近播放：NAS 也写入稳定来源（SMB 保存 UNC，WebDAV 保存 mpcq-nas:// 连接引用），
+      // 最近播放：NAS 也写入稳定来源（SMB 保存 UNC，WebDAV 保存 mpvq-nas:// 连接引用），
       // 这样停止/重启后依然能重播上次文件；WebDAV 临时令牌/端口不会写进配置。
       if (currentFile) {
         const recentSource = nas.toRecentSource(currentFile);
@@ -1046,7 +1046,7 @@ function bindMpvEvents(controller) {
 function updateTitle() {
   if (!mainWindow) return;
   const title = titleForPath(currentFile);
-  mainWindow.setTitle(`${title} — MPC-Q`);
+  mainWindow.setTitle(`${title} — MPV-Q`);
 }
 
 function notifyUI(type, data) {
@@ -1193,7 +1193,7 @@ function amdAdapterRank(name) {
  * （或 PowerShell 被策略/编码影响）时，混合显卡机器会选错适配器或误判不可用。
  */
 function getAmdSupportInfo(force, exeOverride) {
-  const fakeName = process.env.MPCQ_TEST_FAKE_AMD;
+  const fakeName = process.env.MPVQ_TEST_FAKE_AMD;
   const exe = exeOverride || platformMpv();
   const filterAvailable = mpvSupportsAmfFrc(exe);
   if (fakeName) {
@@ -1278,7 +1278,7 @@ function labelFilterParts(parts, kind, gen) {
   parts.forEach((raw, i) => {
     // 去掉用户自带的 @label: 前缀，统一换成管理标签（避免与 mpv.conf / 脚本标签冲突）。
     const spec = String(raw || '').trim().replace(/^@[^:]+:/, '').trim();
-    if (spec) out.push({ label: `mpcq_${kind}_${gen}_${i}`, spec });
+    if (spec) out.push({ label: `mpvq_${kind}_${gen}_${i}`, spec });
   });
   return out;
 }
@@ -1300,7 +1300,7 @@ async function readMpvVfEntries() {
 function vfEntryName(entry) { return String((entry && (entry.name || entry.filter)) || '').toLowerCase(); }
 function vfEntryIsAmf(entry) { return /^amf_frc(?::|=|$)/i.test(vfEntryName(entry)); }
 function vfEntryIsFormat(entry) { return vfEntryName(entry) === 'format'; }
-function isManagedVfLabel(label) { return /^mpcq_vf_/i.test(String(label || '')); }
+function isManagedVfLabel(label) { return /^mpvq_vf_/i.test(String(label || '')); }
 
 /**
  * 移除一组受管视频滤镜标签。
@@ -1928,7 +1928,7 @@ function applyWindowSettings(s) {
 /** 打开文件选择框，返回用户选择的文件（双击空白处与菜单共用）。 */
 async function pickMediaFiles() {
   // 端到端验收里禁止弹出原生对话框，避免阻塞自动化；正常启动不受影响。
-  if (process.env.MPCQ_TEST_NO_DIALOG === '1') return [];
+  if (process.env.MPVQ_TEST_NO_DIALOG === '1') return [];
   const res = await dialog.showOpenDialog(mainWindow, {
     title: '打开媒体文件',
     filters: [
@@ -2269,7 +2269,7 @@ async function copyFrameToClipboard(withSubtitles) {
   let dir = '';
   let file = '';
   try {
-    dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'mpcq-frame-'));
+    dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'mpvq-frame-'));
     file = path.join(dir, 'frame.png');
     let lastErr = null;
     const modes = withSubtitles ? ['subtitles', null] : ['video', null];
@@ -2308,7 +2308,7 @@ async function exportPlaylist(targetPath) {
   if (!items.length) return { ok: false, error: '播放列表为空' };
   let dest = typeof targetPath === 'string' ? targetPath : '';
   if (!dest) {
-    if (process.env.MPCQ_TEST_NO_DIALOG === '1') return { ok: false, error: 'cancelled' };
+    if (process.env.MPVQ_TEST_NO_DIALOG === '1') return { ok: false, error: 'cancelled' };
     const res = await dialog.showSaveDialog(isAlive(mainWindow) ? mainWindow : undefined, {
       title: '导出播放列表',
       defaultPath: 'playlist.m3u8',
@@ -2424,8 +2424,8 @@ function registerIpc() {
   ipcMain.handle('app:clear-playlist', () => clearPlayback());
   ipcMain.handle('app:copy-frame', (_e, withSubtitles) => copyFrameToClipboard(!!withSubtitles));
   ipcMain.handle('app:export-playlist', () => {
-    const testPath = process.env.MPCQ_TEST_NO_DIALOG === '1' && process.env.MPCQ_TEST_EXPORT_PATH
-      ? process.env.MPCQ_TEST_EXPORT_PATH : undefined;
+    const testPath = process.env.MPVQ_TEST_NO_DIALOG === '1' && process.env.MPVQ_TEST_EXPORT_PATH
+      ? process.env.MPVQ_TEST_EXPORT_PATH : undefined;
     return exportPlaylist(testPath).catch(err => ({ ok: false, error: err && err.message ? err.message : String(err) }));
   });
   ipcMain.handle('app:show-in-folder', () => {
@@ -2433,7 +2433,7 @@ function registerIpc() {
     if (!p || URL_RE.test(p)) return false;
     try {
       if (!fs.existsSync(p)) return false;
-      if (process.env.MPCQ_TEST_NO_SHELL !== '1') shell.showItemInFolder(p);
+      if (process.env.MPVQ_TEST_NO_SHELL !== '1') shell.showItemInFolder(p);
       return true;
     } catch (e) { return false; }
   });
@@ -2727,7 +2727,7 @@ function registerIpc() {
   ipcMain.handle('app:update-state', () => updateState());
   ipcMain.handle('app:update-prepare', () => prepareUpdate());
   ipcMain.handle('app:update-clear-status', () => { updater.clearStatus(); return true; });
-  ipcMain.handle('app:update-download-url', () => 'https://github.com/GreatDick/MPC-Q/releases/latest');
+  ipcMain.handle('app:update-download-url', () => 'https://github.com/GreatDick/MPV-Q/releases/latest');
 }
 
 /**
@@ -2772,7 +2772,7 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         { label: 'mpv 官方文档', click: () => shell.openExternal('https://mpv.io/manual/master/') },
-        { label: '关于 MPC-Q', click: send('about') }
+        { label: '关于 MPV-Q', click: send('about') }
       ]
     }
   ];
@@ -2804,7 +2804,7 @@ app.whenReady().then(() => {
       try { fs.rmSync(updater.stagingDir(lastStatus.version || '', process.arch), { recursive: true, force: true }); } catch (e) {}
       // 更新成功后删除已用过的更新包缓存，避免临时目录长期残留约 150MB 的 zip。
       if (phase === 'success' && lastStatus.version) {
-        const zipName = `MPC-Q-${lastStatus.version}-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`;
+        const zipName = `MPV-Q-${lastStatus.version}-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`;
         try { fs.rmSync(path.join(updater.UPDATE_ROOT, zipName), { force: true }); } catch (e) {}
       }
       updater.clearStatus();

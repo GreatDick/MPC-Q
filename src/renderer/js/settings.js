@@ -240,7 +240,7 @@ class SettingsPanel {
     if (isValidSection(section)) this.current = section;
     this.overlay.classList.remove('hidden');
     // 独立设置窗口无需隐藏视频；只有主窗口内嵌模式才需要避让原生窗口。
-    if (!window.__mpcqOverlay && !window.__mpcqSettingsHost) this.api.videoVisibility(false);
+    if (!window.__mpvqOverlay && !window.__mpvqSettingsHost) this.api.videoVisibility(false);
     this.applyAccent();
     this.syncNav();
     this.renderSection(this.current);
@@ -248,7 +248,7 @@ class SettingsPanel {
 
   close() {
     this.overlay.classList.add('hidden');
-    if (!window.__mpcqOverlay && !window.__mpcqSettingsHost) {
+    if (!window.__mpvqOverlay && !window.__mpvqSettingsHost) {
       this.api.videoVisibility(!!(this.player && this.player.state && this.player.state['media-title']));
     }
   }
@@ -670,7 +670,7 @@ class SettingsPanel {
       : `<div class="update-hist-empty">${window.t('暂无更新记录')}</div>`;
     this.body.innerHTML = `
       <div class="about-dialog" style="box-shadow:none;border:none;background:transparent;margin:auto;width:100%">
-        <h2>MPC-Q</h2>
+        <h2>MPV-Q</h2>
         <p class="about-sub">基于 mpv 的现代播放器</p>
         <div class="about-info">
           <span>${window.t('应用版本')}</span><strong>v${v.app}</strong>
@@ -688,7 +688,7 @@ class SettingsPanel {
           <div class="update-actions">
             <button class="mini-btn" id="btn-update-check">${window.t('检查更新')}</button>
             <button class="mini-btn hidden" id="btn-update-install">${window.t('下载并安装')}</button>
-            <a class="mini-btn" id="btn-update-release" href="https://github.com/GreatDick/MPC-Q/releases" target="_blank" rel="noopener noreferrer">${window.t('查看发布页')}</a>
+            <a class="mini-btn" id="btn-update-release" href="https://github.com/GreatDick/MPV-Q/releases" target="_blank" rel="noopener noreferrer">${window.t('查看发布页')}</a>
           </div>
           <p class="update-note">${window.t('更新包从 GitHub Releases 下载，校验通过后会在退出时自动替换并重启。配置文件与播放记录不受影响。')}</p>
         </div>

@@ -21,7 +21,7 @@ const EN = {
   'x64 (64 位)': 'x64 (64-bit)', 'x86 (32 位)': 'x86 (32-bit)',
 
   // 标题栏 / 控制栏
-  '最小化': 'Minimize', '最大化': 'Maximize', 'MPC-Q': 'MPC-Q',
+  '最小化': 'Minimize', '最大化': 'Maximize', 'MPV-Q': 'MPV-Q',
   '重新播放最近视频': 'Replay recent video', '上一个 (P)': 'Previous (P)',
   '下一个 (N)': 'Next (N)', '静音 (M)': 'Mute (M)', '截图 (S)': 'Screenshot (S)',
   '设置 (Ctrl+,)': 'Settings (Ctrl+,)', '全屏 (F)': 'Fullscreen (F)',
@@ -46,7 +46,7 @@ const EN = {
   '正在播放': 'Now playing', '播放进度': 'Playback progress',
 
   // 设置窗口
-  '设置 - MPC-Q': 'Settings - MPC-Q',
+  '设置 - MPV-Q': 'Settings - MPV-Q',
   '保存并应用': 'Save & Apply', '恢复默认': 'Reset', '设置即时生效': 'Changes apply instantly',
   '界面语言': 'Interface language', '简体中文': 'Simplified Chinese', 'English': 'English',
   '记住窗口位置与大小': 'Remember window size and position',
@@ -151,7 +151,7 @@ const EN = {
   '外置 mpv.exe 路径': 'External mpv.exe path',
   '留空使用随包内置 mpv': 'Leave empty to use the bundled mpv',
   '可选择现成的 mpv.exe 作为播放内核；保存前会运行 --version 校验，生效后热重启内核并保留当前文件与进度；外置内核启动失败会自动临时回退内置内核':
-    'Choose an existing mpv.exe as the playback core. It is checked with --version before saving, then mpv restarts hot while keeping the current file and position. If the external core fails to start, MPC-Q falls back to the bundled core.',
+    'Choose an existing mpv.exe as the playback core. It is checked with --version before saving, then mpv restarts hot while keeping the current file and position. If the external core fails to start, MPV-Q falls back to the bundled core.',
   '选择…': 'Browse…',
   '外部滤镜': 'External filters', '视频滤镜链': 'Video filter chain',
   'mpv vf 语法，多个滤镜用逗号分隔；留空关闭外部视频滤镜':
@@ -198,7 +198,7 @@ const EN = {
     'No scripts. Put .lua / .js files into the config scripts folder.',
   'mpv.conf': 'mpv.conf', 'input.conf（快捷键绑定）': 'input.conf (key bindings)',
   '可重新载入 input.conf。': 'can reload input.conf.',
-  '关于 MPC-Q': 'About MPC-Q', '基于 mpv 的现代播放器': 'A modern mpv-based player',
+  '关于 MPV-Q': 'About MPV-Q', '基于 mpv 的现代播放器': 'A modern mpv-based player',
   '应用版本': 'Application version', 'mpv 版本': 'mpv version',
   // 自动更新
   '自动检查更新': 'Check for updates automatically', '启动时自动检查是否有新版本': 'Check for a new version on startup',
@@ -430,7 +430,7 @@ const EN = {
   '未知错误': 'Unknown error',
   '例如：video、homes': 'e.g. video, homes',
   '留空表示不修改': 'Leave blank to keep current',
-  '网络存储 - MPC-Q': 'Network storage - MPC-Q',
+  '网络存储 - MPV-Q': 'Network storage - MPV-Q',
   'SMB 服务器': 'SMB server',
   'WebDAV 地址': 'WebDAV URL',
   '添加': 'Add',
@@ -477,7 +477,7 @@ const EN = {
 const PREFIX_KEYS = Object.keys(EN).filter(k => /[:：（(]$/.test(k)).sort((a, b) => b.length - a.length);
 
 let current = 'zh-CN';
-try { current = localStorage.getItem('mpcq.language') || 'zh-CN'; } catch (e) { /* ignore */ }
+try { current = localStorage.getItem('mpvq.language') || 'zh-CN'; } catch (e) { /* ignore */ }
 
 function translateString(value) {
   if (current === 'zh-CN' || typeof value !== 'string' || !value) return value;
@@ -540,11 +540,11 @@ function applyI18n(root) {
 function setLanguage(lang, persist) {
   current = lang === 'en-US' ? 'en-US' : 'zh-CN';
   if (persist !== false) {
-    try { localStorage.setItem('mpcq.language', current); } catch (e) { /* ignore */ }
+    try { localStorage.setItem('mpvq.language', current); } catch (e) { /* ignore */ }
   }
   document.documentElement.lang = current;
   runApply(document);
-  window.dispatchEvent(new CustomEvent('mpcq:languagechange', { detail: { language: current } }));
+  window.dispatchEvent(new CustomEvent('mpvq:languagechange', { detail: { language: current } }));
 }
 
 window.i18n = {

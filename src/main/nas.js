@@ -2,7 +2,7 @@
 /**
  * 网络存储（NAS）模块：SMB / WebDAV 的保存管理、目录浏览与播放地址解析。
  *
- * - 配置保存在 %APPDATA%\MPC-Q\nas-connections.json，密码使用 Electron safeStorage（Windows DPAPI）加密。
+ * - 配置保存在 %APPDATA%\MPV-Q\nas-connections.json，密码使用 Electron safeStorage（Windows DPAPI）加密。
  * - SMB 走 Windows 原生 UNC 路径（\\host\share\...），需要凭据时通过 `net use` 建立会话（密码经 stdin 传入，不出现在命令行）。
  * - WebDAV 在主进程完成 PROPFIND 目录浏览；播放时通过本机 127.0.0.1 随机端口、带随机令牌的 HTTP 反向代理流式转发，
  *   由代理附加 Authorization 并透传 Range/206，mpv 只接触无凭据的本地临时地址，最近播放与标题里不会泄漏密码。
@@ -432,7 +432,7 @@ function davRequest(conn, targetUrl, opts = {}, redirects = 0) {
     const headers = Object.assign({}, opts.headers || {});
     const auth = opts.skipAuth ? '' : davAuthHeader(conn);
     if (auth) headers.Authorization = auth;
-    headers['User-Agent'] = 'MPC-Q';
+    headers['User-Agent'] = 'MPV-Q';
     headers['Accept-Encoding'] = 'identity';
     const isHttps = u.protocol === 'https:';
     const transport = isHttps ? https : http;
@@ -801,12 +801,12 @@ async function resolveFolder(id, relPath) {
 }
 
 // ---------- 最近播放 / 续播：稳定来源 ----------
-const NAS_RECENT_SCHEME = 'mpcq-nas://';
+const NAS_RECENT_SCHEME = 'mpvq-nas://';
 
 /**
  * 把当前正在播放的地址转换成可长期保存的“最近播放”条目：
  * - SMB UNC 路径本身稳定，直接保存；
- * - WebDAV 本机代理地址包含每次启动都会变化的端口和令牌，转换成 mpcq-nas://<连接ID>/<相对路径>，
+ * - WebDAV 本机代理地址包含每次启动都会变化的端口和令牌，转换成 mpvq-nas://<连接ID>/<相对路径>，
  *   重放时再通过已保存的连接重新生成有效代理地址。
  */
 function toRecentSource(value) {
@@ -852,7 +852,7 @@ function parseSmbUnc(value) {
 
 /**
  * 解析最近播放条目：
- * - mpcq-nas://...：按连接找到当前协议/凭据，重新生成可播放地址；
+ * - mpvq-nas://...：按连接找到当前协议/凭据，重新生成可播放地址；
  * - SMB UNC：若保存过对应连接则先恢复 SMB 会话（凭据会话重启后需要重新 net use）；
  * - 其它本地路径/URL 不在这里处理（返回 ok:false 交给调用方按普通条目判断）。
  */

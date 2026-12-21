@@ -1,9 +1,9 @@
 {
-  "name": "mpc-q",
-  "version": "1.15.6",
-  "description": "MPC-Q - A modern mpv-based media player for Windows",
+  "name": "mpv-q",
+  "version": "1.16.0",
+  "description": "MPV-Q - A modern mpv-based media player for Windows",
   "main": "src/main/index.js",
-  "author": "MPC-Q",
+  "author": "MPV-Q",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
@@ -26,9 +26,9 @@
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "com.mpcq.player",
-    "productName": "MPC-Q",
-    "copyright": "Copyright © 2026 MPC-Q",
+    "appId": "com.mpvq.player",
+    "productName": "MPV-Q",
+    "copyright": "Copyright © 2026 MPV-Q",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -68,7 +68,7 @@
           ]
         }
       ],
-      "artifactName": "MPC-Q-${version}-${arch}.${ext}"
+      "artifactName": "MPV-Q-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

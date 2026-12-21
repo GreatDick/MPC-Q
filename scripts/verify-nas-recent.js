@@ -15,7 +15,7 @@ const ROOT = path.join(__dirname, '..');
 const PORT = 9297;
 const LOCAL_MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
 const UNC_MEDIA = '\\\\localhost\\C$\\workbuddy\\annieweb-cleanup-backup-20261204\\.tmp\\live-fixcopy.mp4';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-nas-recent-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-nas-recent-test-'));
 const APPDATA = path.join(TMP, 'appdata');
 fs.mkdirSync(APPDATA, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -43,7 +43,7 @@ async function cdp(ws, method, params) {
 }
 const ev = (ws, expr) => cdp(ws, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
 const props = async (ws, names) => {
-  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`)); }
+  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`)); }
   catch (e) { return {}; }
 };
 async function waitFor(fn, timeout = 10000, step = 250) {
@@ -65,7 +65,7 @@ async function targetOf(pred, timeout = 12000) {
   return null;
 }
 async function launch() {
-  const env = { ...process.env, APPDATA, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1' };
+  const env = { ...process.env, APPDATA, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const child = spawn(path.join(ROOT, 'node_modules/electron/dist/electron.exe'),
     ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -78,7 +78,7 @@ async function launch() {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   for (let i = 0; i < 60; i++) {
-    if (await ev(ws, `!!(window.__mpcq && window.__mpcq.player && window.mpcq)`)) break;
+    if (await ev(ws, `!!(window.__mpvq && window.__mpvq.player && window.mpvq)`)) break;
     await sleep(250);
   }
   await sleep(500);
@@ -86,13 +86,13 @@ async function launch() {
 }
 async function closeGracefully(app) {
   if (!app || !app.child || app.child.exitCode !== null) return;
-  try { await ev(app.ws, `window.mpcq.windowAction('close'); true`); } catch (e) { /* ignore */ }
+  try { await ev(app.ws, `window.mpvq.windowAction('close'); true`); } catch (e) { /* ignore */ }
   await new Promise(r => {
     app.child.once('exit', r);
     setTimeout(() => { try { app.child.kill(); } catch (e) {} r(); }, 9000);
   });
 }
-const settingsFile = path.join(APPDATA, 'MPC-Q', 'settings.json');
+const settingsFile = path.join(APPDATA, 'MPV-Q', 'settings.json');
 function readDisk() { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch (e) { return {}; } }
 async function waitMedia(ws, minPos = 0.6) {
   return waitFor(async () => {
@@ -109,14 +109,14 @@ async function waitMedia(ws, minPos = 0.6) {
 
     app = await launch();
     let ws = app.ws;
-    await ev(ws, `(async()=>{await window.mpcq.setSettings({audio:{audioDevice:'null'},playback:{autoplayNext:false,keepOpen:true,rememberPos:true}});return true})()`);
+    await ev(ws, `(async()=>{await window.mpvq.setSettings({audio:{audioDevice:'null'},playback:{autoplayNext:false,keepOpen:true,rememberPos:true}});return true})()`);
     await sleep(400);
 
     // 1) 打开 UNC 视频：最近播放必须写入 UNC，而不是被过滤
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(UNC_MEDIA)}], false).then(()=>true)`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(UNC_MEDIA)}], false).then(()=>true)`);
     const loaded = await waitMedia(ws);
     await sleep(500);
-    const dbg1 = await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
+    const dbg1 = await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
     const recentNorm = p => String(p || '').replace(/\//g, '\\').toLowerCase();
     check('UNC 视频能正常加载播放', !!loaded && recentNorm(loaded.path) === recentNorm(UNC_MEDIA),
       JSON.stringify(loaded));
@@ -125,12 +125,12 @@ async function waitMedia(ws, minPos = 0.6) {
       JSON.stringify(dbg1.recentFiles));
 
     // 2) 暂停并停止：保留最近播放、写入稳定续播位置
-    await ev(ws, `window.mpcq.mpv('set_property',['pause',true]); true`);
+    await ev(ws, `window.mpvq.mpv('set_property',['pause',true]); true`);
     await sleep(250);
     const beforeStop = await props(ws, ['time-pos']);
-    await ev(ws, `window.mpcq.signalStop(); true`);
+    await ev(ws, `window.mpvq.signalStop(); true`);
     await sleep(800);
-    const dbgStop = await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
+    const dbgStop = await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
     const disk1 = readDisk();
     const resumeMap = (disk1.playback && disk1.playback.resumePositions) || {};
     const resumeKeys = Object.keys(resumeMap);
@@ -143,7 +143,7 @@ async function waitMedia(ws, minPos = 0.6) {
       JSON.stringify(resumeMap));
 
     // 3) 停止后重播最近播放：从停止点继续
-    const replayOk = await ev(ws, `window.mpcq.replayRecent(0)`);
+    const replayOk = await ev(ws, `window.mpvq.replayRecent(0)`);
     const resumed = await waitMedia(ws, 0.6);
     const resumedPos = await waitFor(async () => {
       const p = await props(ws, ['time-pos']);
@@ -155,10 +155,10 @@ async function waitMedia(ws, minPos = 0.6) {
       JSON.stringify({ replayOk, beforeStop, resumed, resumedPos }));
 
     // 4) 再次暂停停止 → 关闭应用 → 重新启动 → 重播最近播放仍能恢复进度
-    await ev(ws, `window.mpcq.mpv('set_property',['pause',true]); true`);
+    await ev(ws, `window.mpvq.mpv('set_property',['pause',true]); true`);
     await sleep(250);
     const beforeStop2 = await props(ws, ['time-pos']);
-    await ev(ws, `window.mpcq.signalStop(); true`);
+    await ev(ws, `window.mpvq.signalStop(); true`);
     await sleep(750);
     const diskStop2 = readDisk();
     const map2 = (diskStop2.playback && diskStop2.playback.resumePositions) || {};
@@ -171,11 +171,11 @@ async function waitMedia(ws, minPos = 0.6) {
     app = await launch();
     ws = app.ws;
     await sleep(400);
-    const dbgRestart = await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
+    const dbgRestart = await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify(x))`).then(s => JSON.parse(s));
     check('关闭应用再启动后最近播放仍记得上次 UNC 视频',
       Array.isArray(dbgRestart.recentFiles) && dbgRestart.recentFiles.some(f => recentNorm(f) === recentNorm(UNC_MEDIA)),
       JSON.stringify(dbgRestart.recentFiles));
-    const replayOk2 = await ev(ws, `window.mpcq.replayRecent(0)`);
+    const replayOk2 = await ev(ws, `window.mpvq.replayRecent(0)`);
     const afterRestart = await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
       return p.path && p['vo-configured'] && typeof p['time-pos'] === 'number' &&

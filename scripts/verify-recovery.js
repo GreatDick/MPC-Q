@@ -15,7 +15,7 @@ const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9296;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-recovery-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-recovery-'));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail) {
@@ -43,7 +43,7 @@ async function cdp(ws, method, params) {
 }
 const ev = (ws, expr) => cdp(ws, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
 const props = async (ws, names) => {
-  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`)); }
+  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`)); }
   catch (e) { return {}; }
 };
 async function waitFor(fn, timeout = 9000, step = 250) {
@@ -58,7 +58,7 @@ async function waitFor(fn, timeout = 9000, step = 250) {
 }
 
 async function launch(appdata) {
-  const env = { ...process.env, APPDATA: appdata, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1' };
+  const env = { ...process.env, APPDATA: appdata, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const child = spawn(path.join(ROOT, 'node_modules/electron/dist/electron.exe'),
     ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -78,7 +78,7 @@ async function launch(appdata) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   for (let i = 0; i < 60; i++) {
-    if (await ev(ws, `!!(window.__mpcq && window.__mpcq.player && window.mpcq)`)) break;
+    if (await ev(ws, `!!(window.__mpvq && window.__mpvq.player && window.mpvq)`)) break;
     await sleep(250);
   }
   await sleep(500);
@@ -86,14 +86,14 @@ async function launch(appdata) {
 }
 async function closeApp(app) {
   if (!app || !app.child || app.child.exitCode !== null) return;
-  try { await ev(app.ws, `window.mpcq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
+  try { await ev(app.ws, `window.mpvq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
   await new Promise(r => {
     app.child.once('exit', r);
     setTimeout(() => { try { app.child.kill(); } catch (e) {} r(); }, 8000);
   });
 }
 const apply = async (ws, patch) => {
-  const r = await ev(ws, `(async()=>{try{await window.mpcq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
+  const r = await ev(ws, `(async()=>{try{await window.mpvq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
   await sleep(300);
   return r;
 };
@@ -113,12 +113,12 @@ const apply = async (ws, patch) => {
       playback: { autoplayNext: false, keepOpen: true, loopMode: 'off', rememberPos: false },
       external: { vo: '', gpuApi: 'auto', gpuContext: 'auto', videoFilters: '', audioFilters: '', videoDecoder: '', audioDecoder: '' }
     });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
     const loaded = await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos', 'current-vo', 'vo-configured']);
       return normPath(p.path) === normPath(MEDIA) && typeof p['time-pos'] === 'number' && p['time-pos'] > 1.0 && p['vo-configured'] ? p : null;
     }, 9000);
-    const status0 = JSON.parse(await ev(ws, `window.mpcq.renderStatus().then(s=>JSON.stringify(s))`));
+    const status0 = JSON.parse(await ev(ws, `window.mpvq.renderStatus().then(s=>JSON.stringify(s))`));
     check('初始渲染器就绪且有画面', !!loaded && status0.ready === true && status0.fallback === false && !!status0.pid,
       JSON.stringify({ pos: loaded && loaded['time-pos'], status0 }));
     const pid0 = status0.pid;
@@ -127,10 +127,10 @@ const apply = async (ws, patch) => {
     // 保存本机不可用的 Vulkan：应自动回退到兼容模式并恢复播放
     const saveBad = await apply(ws, { external: { vo: 'gpu-next', gpuApi: 'vulkan', gpuContext: 'winvk' } });
     const fallbackState = await waitFor(async () => {
-      const s = JSON.parse(await ev(ws, `window.mpcq.renderStatus().then(x=>JSON.stringify(x))`));
+      const s = JSON.parse(await ev(ws, `window.mpvq.renderStatus().then(x=>JSON.stringify(x))`));
       if (!s || s.mode !== 'safe' || !s.fallback || !s.ready) return null;
       const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
-      const d = JSON.parse(await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify({visible:x.videoVisible,currentFile:x.currentFile}))`));
+      const d = JSON.parse(await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify({visible:x.videoVisible,currentFile:x.currentFile}))`));
       return normPath(p.path) === normPath(MEDIA) && p['vo-configured'] && d.visible &&
         typeof p['time-pos'] === 'number' && p['time-pos'] >= Math.max(0.3, posBeforeBad - 1.5)
         ? { s, p, d } : null;
@@ -145,7 +145,7 @@ const apply = async (ws, patch) => {
     const posBeforeGood = (await props(ws, ['time-pos']))['time-pos'];
     const saveGood = await apply(ws, { external: { vo: '', gpuApi: 'auto', gpuContext: 'auto' } });
     const configuredState = await waitFor(async () => {
-      const s = JSON.parse(await ev(ws, `window.mpcq.renderStatus().then(x=>JSON.stringify(x))`));
+      const s = JSON.parse(await ev(ws, `window.mpvq.renderStatus().then(x=>JSON.stringify(x))`));
       if (!s || s.mode !== 'configured' || s.fallback || !s.ready) return null;
       const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
       return normPath(p.path) === normPath(MEDIA) && p['vo-configured'] && typeof p['time-pos'] === 'number' &&
@@ -161,10 +161,10 @@ const apply = async (ws, patch) => {
     const pidBeforeKill = configuredState.s.pid;
     try { process.kill(pidBeforeKill); } catch (e) { /* 进程可能已退出 */ }
     const afterCrash = await waitFor(async () => {
-      const s = JSON.parse(await ev(ws, `window.mpcq.renderStatus().then(x=>JSON.stringify(x))`));
+      const s = JSON.parse(await ev(ws, `window.mpvq.renderStatus().then(x=>JSON.stringify(x))`));
       if (!s || !s.ready || !s.pid || s.pid === pidBeforeKill) return null;
       const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
-      const d = JSON.parse(await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify({visible:x.videoVisible,currentFile:x.currentFile}))`));
+      const d = JSON.parse(await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify({visible:x.videoVisible,currentFile:x.currentFile}))`));
       return normPath(p.path) === normPath(MEDIA) && p['vo-configured'] && d.visible &&
         typeof p['time-pos'] === 'number' && p['time-pos'] >= Math.max(0.2, (beforeKill['time-pos'] || 0) - 1.5)
         ? { s, p, d } : null;
@@ -178,14 +178,14 @@ const apply = async (ws, patch) => {
 
     // ===== 4：旧版配置迁移 + 退出保存播放点 + 重开续播 =====
     const APPDATA2 = path.join(TMP, 'legacy-appdata');
-    const MPCQ2 = path.join(APPDATA2, 'MPC-Q');
-    const MPV2 = path.join(MPCQ2, 'mpv');
+    const MPVQ2 = path.join(APPDATA2, 'MPV-Q');
+    const MPV2 = path.join(MPVQ2, 'mpv');
     fs.mkdirSync(MPV2, { recursive: true });
     fs.writeFileSync(path.join(MPV2, 'mpv.conf'),
       '# Aurora Player\nvo=gpu-next\ngpu-api=d3d11\nsave-position-on-quit=yes\nsub-auto=fuzzy\n', 'utf8');
     fs.writeFileSync(path.join(MPV2, 'input.conf'),
       'q quit\nf cycle fullscreen\nSPACE cycle pause\nMBTN_LEFT_DBL cycle pause\n', 'utf8');
-    fs.writeFileSync(path.join(MPCQ2, 'settings.json'), JSON.stringify({
+    fs.writeFileSync(path.join(MPVQ2, 'settings.json'), JSON.stringify({
       general: { language: 'zh-CN' },
       audio: { audioDevice: 'null' },
       playback: { autoplayNext: false, keepOpen: true, loopMode: 'off', rememberPos: true },
@@ -193,12 +193,12 @@ const apply = async (ws, patch) => {
     }, null, 2), 'utf8');
     app2 = await launch(APPDATA2);
     ws = app2.ws;
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
     await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos']);
       return normPath(p.path) === normPath(MEDIA) && typeof p['time-pos'] === 'number' && p['time-pos'] > 2.0 ? p : null;
     }, 9000);
-    await ev(ws, `window.mpcq.mpv('set_property', ['pause', true]).then(()=>true)`);
+    await ev(ws, `window.mpvq.mpv('set_property', ['pause', true]).then(()=>true)`);
     await sleep(300);
     const beforeClose = await props(ws, ['path', 'time-pos', 'pause']);
     await closeApp(app2); app2 = null;
@@ -231,7 +231,7 @@ const apply = async (ws, patch) => {
     // 重开同一文件：应从上次位置继续播放
     app2 = await launch(APPDATA2);
     ws = app2.ws;
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
     const resumed = await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos', 'pause', 'duration']);
       return normPath(p.path) === normPath(MEDIA) && typeof p['time-pos'] === 'number' &&

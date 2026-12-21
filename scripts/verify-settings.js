@@ -52,9 +52,9 @@ async function targetOf(predicate, timeout = 30000) {
   return null;
 }
 async function launch(env) {
-  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
-  const cwd = process.env.MPCQ_CWD || ROOT;
-  const baseArgs = process.env.MPCQ_EXE ? [] : ['.'];
+  const exe = process.env.MPVQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const cwd = process.env.MPVQ_CWD || ROOT;
+  const baseArgs = process.env.MPVQ_EXE ? [] : ['.'];
   const child = spawn(exe, [...baseArgs, `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
     { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
@@ -62,7 +62,7 @@ async function launch(env) {
   const target = await targetOf(t => t.type === 'page' && t.url.includes('index.html'));
   if (!target) throw new Error('main page missing: ' + logs.slice(-2000));
   const ws = await openWs(target.webSocketDebuggerUrl);
-  for (let i = 0; i < 60; i++) { if (await ev(ws, `!!window.__mpcq && !!window.__mpcq.player`)) break; await sleep(300); }
+  for (let i = 0; i < 60; i++) { if (await ev(ws, `!!window.__mpvq && !!window.__mpvq.player`)) break; await sleep(300); }
   await sleep(600);
   return { child, ws };
 }
@@ -70,7 +70,7 @@ async function closeApp(child) {
   if (!child || child.exitCode !== null) return;
   await new Promise(r => { child.once('exit', r); setTimeout(() => { child.kill(); r(); }, 8000); });
 }
-function settingsPath() { return path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json'); }
+function settingsPath() { return path.join(process.env.APPDATA || '', 'MPV-Q', 'settings.json'); }
 function readSettingsFile() {
   const p = settingsPath();
   return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null;
@@ -84,9 +84,9 @@ function writeSettingsFile(text) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, text, 'utf8');
 }
-const set = async (ws, patch) => { await ev(ws, `window.mpcq.setSettings(${JSON.stringify(patch)}); true`); await sleep(350); };
+const set = async (ws, patch) => { await ev(ws, `window.mpvq.setSettings(${JSON.stringify(patch)}); true`); await sleep(350); };
 const props = async (ws, names) => jev(ws,
-  `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`);
+  `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`);
 
 (async () => {
   let app = null;
@@ -96,7 +96,7 @@ const props = async (ws, names) => jev(ws,
   try {
     app = await launch(env);
     const ws = app.ws;
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(1300);
 
     // 1. 循环模式真实写入 mpv
@@ -139,17 +139,17 @@ const props = async (ws, names) => jev(ws,
     check('显示状态栏立即生效', ui.display === '', JSON.stringify(ui));
 
     // 5. 同目录上一项/下一项
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(1200);
-    await ev(ws, `window.mpcq.playlistStep(1); true`);
+    await ev(ws, `window.mpvq.playlistStep(1); true`);
     await sleep(1400);
     p = await props(ws, ['path']);
-    let layout = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+    let layout = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     check('下一项自动定位同目录下一个视频',
       String(p.path || '').replace(/\\/g, '/').toLowerCase() === SIBLING.replace(/\\/g, '/').toLowerCase() &&
       layout.lastPlaylistStepAction === 'sibling',
       `path=${p.path} action=${layout.lastPlaylistStepAction}`);
-    await ev(ws, `window.mpcq.playlistStep(-1); true`);
+    await ev(ws, `window.mpvq.playlistStep(-1); true`);
     await sleep(1400);
     p = await props(ws, ['path']);
     check('上一项自动定位同目录上一个视频',
@@ -157,25 +157,25 @@ const props = async (ws, names) => jev(ws,
       JSON.stringify(p));
 
     // 6. 右键菜单循环模式与偏好设置同步（用菜单里真实存在的 id，不用虚构的 loop:one）
-    await ev(ws, `window.__mpcq.contextMenu.run('loop:file'); true`);
+    await ev(ws, `window.__mpvq.contextMenu.run('loop:file'); true`);
     await sleep(500);
-    let settings = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+    let settings = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getSettings()))()`);
     check('右键单文件循环写回偏好设置 one', settings.playback && settings.playback.loopMode === 'one',
       JSON.stringify(settings.playback && settings.playback.loopMode));
     let lp = await props(ws, ['loop-file', 'loop-playlist']);
     check('右键单文件循环真正作用到 mpv', lp['loop-file'] === 'inf' && !lp['loop-playlist'], JSON.stringify(lp));
 
-    await ev(ws, `window.__mpcq.contextMenu.run('loop:playlist'); true`);
+    await ev(ws, `window.__mpvq.contextMenu.run('loop:playlist'); true`);
     await sleep(500);
-    settings = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+    settings = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getSettings()))()`);
     check('右键列表循环写回偏好设置 all', settings.playback && settings.playback.loopMode === 'all',
       JSON.stringify(settings.playback && settings.playback.loopMode));
     lp = await props(ws, ['loop-file', 'loop-playlist']);
     check('右键列表循环真正作用到 mpv', lp['loop-playlist'] === 'inf' && !lp['loop-file'], JSON.stringify(lp));
 
-    await ev(ws, `window.__mpcq.contextMenu.run('loop:off'); true`);
+    await ev(ws, `window.__mpvq.contextMenu.run('loop:off'); true`);
     await sleep(500);
-    settings = await jev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+    settings = await jev(ws, `(async()=>JSON.stringify(await window.mpvq.getSettings()))()`);
     check('右键关闭循环写回偏好设置 off', settings.playback && settings.playback.loopMode === 'off',
       JSON.stringify(settings.playback && settings.playback.loopMode));
     lp = await props(ws, ['loop-file', 'loop-playlist']);
@@ -183,7 +183,7 @@ const props = async (ws, names) => jev(ws,
 
     // 7. 键盘 P/N 快捷键（右键菜单标注了这两个键）
     // 前面的循环模式切换可能让短测试视频走到 EOF，先确保有一个稳定加载的文件再测按键。
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(1200);
     const beforeNav = await props(ws, ['path']);
     await ev(ws, `window.dispatchEvent(new KeyboardEvent('keydown',{key:'n',bubbles:true})); true`);
@@ -205,7 +205,7 @@ const props = async (ws, names) => jev(ws,
     await closeApp(app.child);
     app = null;
     app = await launch(env);
-    layout = await jev(app.ws, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+    layout = await jev(app.ws, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     check('启动时全屏真正生效', layout.mainFullscreen === true, JSON.stringify({ mainFullscreen: layout.mainFullscreen }));
 
     await closeApp(app.child);

@@ -15,7 +15,7 @@ const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9276;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-features-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-features-'));
 const APPDATA = path.join(TMP, 'appdata');
 fs.mkdirSync(APPDATA, { recursive: true });
 const EXPORT_PATH = path.join(TMP, 'exported-playlist.m3u8');
@@ -29,7 +29,7 @@ function check(name, ok, detail) {
   console.log(`${ok ? '[PASS]' : '[FAIL]'} ${name}${detail !== undefined ? ' -> ' + detail : ''}`);
 }
 
-const env = { ...process.env, APPDATA, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1', MPCQ_TEST_EXPORT_PATH: EXPORT_PATH };
+const env = { ...process.env, APPDATA, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1', MPVQ_TEST_EXPORT_PATH: EXPORT_PATH };
 delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
 const exe = path.join(ROOT, 'node_modules/electron/dist/electron.exe');
 let logs = '';
@@ -108,30 +108,30 @@ function findItem(items, id) {
   const cm = await connect(main.webSocketDebuggerUrl);
   const ev = makeEv(cm);
   await ev(`window.__errs=[]; window.addEventListener('error',e=>window.__errs.push(String(e.message))); window.addEventListener('unhandledrejection',e=>window.__errs.push('rej:'+String(e.reason))); true`);
-  await waitFor(ev, `!!window.__mpcq && !!window.__mpcq.player`);
+  await waitFor(ev, `!!window.__mpvq && !!window.__mpvq.player`);
   await sleep(1800); // 等 mpv ready
 
   // 打开视频并停在 0.5 秒处，保证有可用画面
-  await ev(`window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
-  const loaded = await waitFor(ev, `window.__mpcq.player.mediaLoaded && window.__mpcq.player.state.duration > 0`, 10000);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+  const loaded = await waitFor(ev, `window.__mpvq.player.mediaLoaded && window.__mpvq.player.state.duration > 0`, 10000);
   check('测试视频已加载', !!loaded);
-  await ev(`window.mpcq.mpv('seek', [0.5, 'absolute', 'exact']).then(()=>window.mpcq.mpv('set_property',['pause',true])).then(()=>true)`);
+  await ev(`window.mpvq.mpv('seek', [0.5, 'absolute', 'exact']).then(()=>window.mpvq.mpv('set_property',['pause',true])).then(()=>true)`);
   await sleep(600);
 
   // ---------- 1. 复制画面到剪贴板 ----------
-  const cfRaw = await ev(`window.mpcq.copyFrame(false).then(r=>JSON.stringify(r))`);
+  const cfRaw = await ev(`window.mpvq.copyFrame(false).then(r=>JSON.stringify(r))`);
   const cf = JSON.parse(cfRaw);
   check('复制画面到剪贴板成功且返回图片尺寸', cf && cf.ok === true && cf.width > 0 && cf.height > 0, cfRaw);
-  const ctrlC = await ev(`(async()=>{ const p = window.__mpcq.player; const orig = p.copyFrame.bind(p); let calls=0; p.copyFrame = (s)=>{ calls++; return orig(s); }; window.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true})); await new Promise(r=>setTimeout(r,900)); p.copyFrame = orig; return calls; })()`);
+  const ctrlC = await ev(`(async()=>{ const p = window.__mpvq.player; const orig = p.copyFrame.bind(p); let calls=0; p.copyFrame = (s)=>{ calls++; return orig(s); }; window.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true})); await new Promise(r=>setTimeout(r,900)); p.copyFrame = orig; return calls; })()`);
   check('Ctrl+C 触发复制画面到剪贴板', ctrlC === 1, 'calls=' + ctrlC);
-  const menuCopy = JSON.parse(await ev(`JSON.stringify(window.__mpcq.contextMenu.build())`));
+  const menuCopy = JSON.parse(await ev(`JSON.stringify(window.__mpvq.contextMenu.build())`));
   const copyItem = findItem(menuCopy, 'copy-frame');
   check('右键菜单「截图」包含复制画面且可用', !!copyItem && copyItem.enabled !== false, JSON.stringify(copyItem));
 
   // ---------- 2. 媒体信息面板 ----------
-  await ev(`window.__mpcq.showMediaInfo(); true`);
+  await ev(`window.__mpvq.showMediaInfo(); true`);
   const miShown = await waitFor(ev, `!document.getElementById('mediainfo-panel').classList.contains('hidden') && document.getElementById('mediainfo-panel').textContent.includes('ffmpeg-test.mp4')`, 5000);
-  const miProps = JSON.parse(await ev(`window.mpcq.getProps(['video-params','duration','audio-params']).then(p=>JSON.stringify(p))`));
+  const miProps = JSON.parse(await ev(`window.mpvq.getProps(['video-params','duration','audio-params']).then(p=>JSON.stringify(p))`));
   const vp = miProps['video-params'] || {};
   const miText = (await ev(`document.getElementById('mediainfo-panel').textContent`)) || '';
   check('媒体信息面板显示文件名、路径与分辨率', !!miShown && miText.includes('ffmpeg-test.mp4') && miText.includes('workbuddy') &&
@@ -157,57 +157,57 @@ function findItem(items, id) {
   check('? 打开快捷键面板，Esc 关闭', scQ === true && scEsc === true, JSON.stringify({ scQ, scEsc }));
 
   // 英文界面动态翻译（媒体信息 + 快捷键面板）
-  await ev(`window.mpcq.previewLanguage('en-US'); true`);
+  await ev(`window.mpvq.previewLanguage('en-US'); true`);
   await sleep(500);
-  await ev(`window.__mpcq.toggleShortcuts(); true`);
+  await ev(`window.__mpvq.toggleShortcuts(); true`);
   await sleep(350);
   const enPanel = await ev(`document.getElementById('shortcuts-panel').textContent`);
   check('英文界面下快捷键面板被翻译', /Playback controls/.test(enPanel || '') && /Copy current frame to clipboard/.test(enPanel || ''), (enPanel || '').slice(0, 120));
-  await ev(`window.__mpcq.toggleShortcuts(); window.__mpcq.showMediaInfo(); true`);
+  await ev(`window.__mpvq.toggleShortcuts(); window.__mpvq.showMediaInfo(); true`);
   await sleep(500);
   const enMi = await ev(`document.getElementById('mediainfo-panel').textContent`);
   check('英文界面下媒体信息面板被翻译', /Media information/.test(enMi || '') && /Resolution/.test(enMi || '') && /File size/.test(enMi || ''), (enMi || '').replace(/\s+/g, ' ').slice(0, 160));
-  await ev(`window.mpcq.previewLanguage('zh-CN'); true`);
+  await ev(`window.mpvq.previewLanguage('zh-CN'); true`);
   await sleep(500);
   const zhMi = await ev(`document.getElementById('mediainfo-panel').textContent`);
   check('切回中文后媒体信息面板恢复中文', /媒体信息/.test(zhMi || '') && /分辨率/.test(zhMi || ''), (zhMi || '').replace(/\s+/g, ' ').slice(0, 100));
-  await ev(`window.mpcq.overlayHide(); true`);
+  await ev(`window.mpvq.overlayHide(); true`);
   await sleep(200);
 
   // ---------- 4. 睡眠定时 ----------
-  await ev(`window.mpcq.mpv('set_property',['pause',false]); true`);
+  await ev(`window.mpvq.mpv('set_property',['pause',false]); true`);
   await sleep(200);
-  await ev(`window.__mpcq.contextMenu.run('sleep:15'); true`);
+  await ev(`window.__mpvq.contextMenu.run('sleep:15'); true`);
   await sleep(400);
-  const sl1 = JSON.parse(await ev(`JSON.stringify({hidden: document.getElementById('status-sleep').classList.contains('hidden'), text: document.getElementById('status-sleep').textContent, rem: window.__mpcq.player.getSleepTimer()})`));
+  const sl1 = JSON.parse(await ev(`JSON.stringify({hidden: document.getElementById('status-sleep').classList.contains('hidden'), text: document.getElementById('status-sleep').textContent, rem: window.__mpvq.player.getSleepTimer()})`));
   check('设置 15 分钟睡眠定时后状态栏显示倒计时', sl1.hidden === false && /^⏱ 1[45]:\d\d$/.test(sl1.text) && sl1.rem > 0, JSON.stringify(sl1));
-  const menuSleep = JSON.parse(await ev(`JSON.stringify(window.__mpcq.contextMenu.build())`));
+  const menuSleep = JSON.parse(await ev(`JSON.stringify(window.__mpvq.contextMenu.build())`));
   const playSub = findSub(menuSleep, '播放');
   const sleepSub = playSub && findSub(playSub.items, '睡眠定时');
   const cancelItem = sleepSub && (sleepSub.items || []).find(i => i && i.id === 'sleep:0');
   check('睡眠定时子菜单提供 15~120 分钟与取消项', !!sleepSub && (sleepSub.items || []).filter(i => i && /^sleep:[1-9]/.test(i.id || '')).length === 6 &&
     !!cancelItem && /取消定时/.test(cancelItem.label || ''), sleepSub ? JSON.stringify(sleepSub.items.map(i => i.label || i.type)) : 'missing');
-  await ev(`window.__mpcq.contextMenu.run('sleep:0'); true`);
+  await ev(`window.__mpvq.contextMenu.run('sleep:0'); true`);
   await sleep(350);
-  const slCancel = JSON.parse(await ev(`JSON.stringify({hidden: document.getElementById('status-sleep').classList.contains('hidden'), rem: window.__mpcq.player.getSleepTimer()})`));
+  const slCancel = JSON.parse(await ev(`JSON.stringify({hidden: document.getElementById('status-sleep').classList.contains('hidden'), rem: window.__mpvq.player.getSleepTimer()})`));
   check('取消睡眠定时后倒计时消失', slCancel.hidden === true && slCancel.rem === 0, JSON.stringify(slCancel));
   // 到点自动暂停（用 0.01 分钟 = 0.6 秒快速验证）
-  await ev(`window.mpcq.mpv('set_property',['pause',false]).then(()=>{ window.__mpcq.player.setSleepTimer(0.01); }).then(()=>true)`);
+  await ev(`window.mpvq.mpv('set_property',['pause',false]).then(()=>{ window.__mpvq.player.setSleepTimer(0.01); }).then(()=>true)`);
   await sleep(1500);
-  const slFire = JSON.parse(await ev(`window.mpcq.getProps(['pause']).then(p=>JSON.stringify({pause:p.pause, hidden: document.getElementById('status-sleep').classList.contains('hidden'), rem: window.__mpcq.player.getSleepTimer()}))`));
+  const slFire = JSON.parse(await ev(`window.mpvq.getProps(['pause']).then(p=>JSON.stringify({pause:p.pause, hidden: document.getElementById('status-sleep').classList.contains('hidden'), rem: window.__mpvq.player.getSleepTimer()}))`));
   check('睡眠定时到点自动暂停播放并清除倒计时', slFire.pause === true && slFire.hidden === true && slFire.rem === 0, JSON.stringify(slFire));
 
   // ---------- 5. 播放列表导出 M3U ----------
-  await ev(`window.mpcq.openFiles([${JSON.stringify(MEDIA)}, ${JSON.stringify(MEDIA2)}], false); true`);
-  const pl2 = await waitFor(ev, `window.__mpcq.player.state.playlist.length >= 2`, 8000);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(MEDIA)}, ${JSON.stringify(MEDIA2)}], false); true`);
+  const pl2 = await waitFor(ev, `window.__mpvq.player.state.playlist.length >= 2`, 8000);
   await sleep(600);
-  const expRaw = await ev(`window.mpcq.exportPlaylist().then(r=>JSON.stringify(r))`);
+  const expRaw = await ev(`window.mpvq.exportPlaylist().then(r=>JSON.stringify(r))`);
   const exp = JSON.parse(expRaw);
   check('导出播放列表成功且数量正确', !!pl2 && exp.ok === true && exp.count >= 2 && exp.path === EXPORT_PATH, expRaw);
   const m3u = fs.existsSync(EXPORT_PATH) ? fs.readFileSync(EXPORT_PATH, 'utf8') : '';
   check('导出的 M3U 含 #EXTM3U / #EXTINF 与两项媒体路径', /^#EXTM3U\r?\n/.test(m3u) &&
     (m3u.match(/#EXTINF:-1,/g) || []).length >= 2 && /ffmpeg-test\.mp4/i.test(m3u) && /ffmpeg-test2\.mp4/i.test(m3u), m3u.slice(0, 260).replace(/\r?\n/g, ' | '));
-  const menuExp = JSON.parse(await ev(`JSON.stringify(window.__mpcq.contextMenu.build())`));
+  const menuExp = JSON.parse(await ev(`JSON.stringify(window.__mpvq.contextMenu.build())`));
   const expItem = findItem(menuExp, 'playlist-export');
   const hasExpBtn = await ev(`!!document.getElementById('btn-pl-export')`);
   check('右键菜单与播放列表面板均提供导出入口', !!expItem && expItem.enabled !== false && hasExpBtn === true, JSON.stringify(expItem));
@@ -215,21 +215,21 @@ function findItem(items, id) {
   check('播放列表面板已渲染两个条目', expCount === 2, 'count=' + expCount);
 
   // ---------- 6. 打开文件所在文件夹 ----------
-  const sh1 = await ev(`window.mpcq.showInFolder()`);
-  const menuLoc = JSON.parse(await ev(`JSON.stringify(window.__mpcq.contextMenu.build())`));
+  const sh1 = await ev(`window.mpvq.showInFolder()`);
+  const menuLoc = JSON.parse(await ev(`JSON.stringify(window.__mpvq.contextMenu.build())`));
   const locItem = findItem(menuLoc, 'show-in-folder');
   check('本地文件可定位（右键菜单项可用）', sh1 === true && !!locItem && locItem.enabled !== false, JSON.stringify({ sh1, id: locItem && locItem.id }));
-  await ev(`window.mpcq.clearPlaylist().then(()=>true)`);
+  await ev(`window.mpvq.clearPlaylist().then(()=>true)`);
   await sleep(700);
-  const sh2 = await ev(`window.mpcq.showInFolder()`);
+  const sh2 = await ev(`window.mpvq.showInFolder()`);
   check('清空播放后定位本地文件返回 false', sh2 === false);
-  const expEmpty = JSON.parse(await ev(`window.mpcq.exportPlaylist().then(r=>JSON.stringify(r))`));
+  const expEmpty = JSON.parse(await ev(`window.mpvq.exportPlaylist().then(r=>JSON.stringify(r))`));
   check('空播放列表导出被拒绝并给出原因', expEmpty.ok === false && /播放列表为空/.test(expEmpty.error || ''), JSON.stringify(expEmpty));
 
   // ---------- 7. 页面无未捕获异常并正常退出 ----------
   const errs = await ev(`JSON.stringify(window.__errs || [])`);
   check('页面运行期间无未捕获异常', errs === '[]', errs);
-  await ev(`window.mpcq.windowAction('close'); true`).catch(() => {});
+  await ev(`window.mpvq.windowAction('close'); true`).catch(() => {});
   for (let i = 0; i < 40 && !exited; i++) await sleep(250);
   check('关闭窗口后应用正常退出', exited === true);
 

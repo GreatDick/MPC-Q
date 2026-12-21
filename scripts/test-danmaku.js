@@ -11,13 +11,13 @@ const crypto = require('crypto');
 const ROOT = path.join(__dirname, '..');
 const MPV = path.join(ROOT, 'vendor', 'mpv', 'x64', 'mpv.exe');
 const SCRIPT = path.join(ROOT, 'src', 'plugins', 'danmaku_xml.lua');
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-dm-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-dm-'));
 for (const f of fs.readdirSync(os.tmpdir())) {
-  if (/^mpcq-danmaku-\d+-\d+\.(ass|txt)$/.test(f)) {
+  if (/^mpvq-danmaku-\d+-\d+\.(ass|txt)$/.test(f)) {
     try { fs.unlinkSync(path.join(os.tmpdir(), f)); } catch (e) {}
   }
 }
-const PIPE = `\\\\.\\pipe\\mpcq-dm-${crypto.randomBytes(5).toString('hex')}`;
+const PIPE = `\\\\.\\pipe\\mpvq-dm-${crypto.randomBytes(5).toString('hex')}`;
 
 const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <i>
@@ -79,7 +79,7 @@ function connect(n = 40) {
 }
 
 (async () => {
-  const env = { ...process.env, MPCQ_MPV_DIR: path.dirname(MPV) };
+  const env = { ...process.env, MPVQ_MPV_DIR: path.dirname(MPV) };
   const child = spawn(MPV, [
     `--input-ipc-server=${PIPE}`, '--idle=yes', '--no-config', '--vo=null', '--ao=null',
     `--script=${SCRIPT}`, '--image-display-duration=inf', '--msg-level=all=warn'
@@ -92,7 +92,7 @@ function connect(n = 40) {
     console.log(`${ok ? '[PASS]' : '[FAIL]'} ${name}${detail ? ' -> ' + detail : ''}`);
   };
   const findAss = () => {
-    const files = fs.readdirSync(os.tmpdir()).filter(f => /^mpcq-danmaku-\d+-\d+\.ass$/.test(f));
+    const files = fs.readdirSync(os.tmpdir()).filter(f => /^mpvq-danmaku-\d+-\d+\.ass$/.test(f));
     return files.length ? fs.readFileSync(path.join(os.tmpdir(), files[0]), 'utf8') : '';
   };
   try {
@@ -170,7 +170,7 @@ function connect(n = 40) {
     await cmd('script-message-to', 'danmaku_xml', 'off');
     await sleep(500);
 
-    const assFiles = fs.readdirSync(os.tmpdir()).filter(f => /^mpcq-danmaku-\d+-\d+\.ass$/.test(f));
+    const assFiles = fs.readdirSync(os.tmpdir()).filter(f => /^mpvq-danmaku-\d+-\d+\.ass$/.test(f));
     check('临时 ASS 文件已清理', assFiles.length === 0, `剩余 ${assFiles.length}`);
     if (stderr.trim()) console.log('mpv stderr:', stderr.slice(-1200));
   } catch (e) {

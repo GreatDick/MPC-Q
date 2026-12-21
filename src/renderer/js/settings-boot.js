@@ -1,9 +1,9 @@
 'use strict';
 /** 独立设置窗口的启动脚本：实例化设置面板，并把关闭动作绑定到窗口本身。 */
 (function () {
-  const api = window.mpcq;
+  const api = window.mpvq;
   if (!api) return;
-  window.__mpcqSettingsHost = true;
+  window.__mpvqSettingsHost = true;
   api.getSettings().then(s => window.i18n.setLanguage(s.general.language || 'zh-CN', false)).catch(() => {});
   api.onLanguageChanged(lang => window.i18n.setLanguage(lang, false));
   const toastEl = document.getElementById('settings-toast');
@@ -57,5 +57,5 @@
   });
 
   panel.open().catch(() => {});
-  window.__mpcqSettings = panel;
+  window.__mpvqSettings = panel;
 })();

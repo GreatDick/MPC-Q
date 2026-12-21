@@ -1,6 +1,6 @@
 'use strict';
 /**
- * MPC-Q 更新模块：检测 / 下载 / 校验 / 解压 / 准备安装。
+ * MPV-Q 更新模块：检测 / 下载 / 校验 / 解压 / 准备安装。
  * 适配免安装 zip 分发：下载后解压到暂存目录，由独立 helper 在退出后替换文件。
  * 所有网络请求都在主进程完成，渲染层只通过 IPC 拿到状态。
  */
@@ -12,9 +12,9 @@ const https = require('https');
 const zlib = require('zlib');
 const crypto = require('crypto');
 
-const REPO = 'GreatDick/MPC-Q';
+const REPO = 'GreatDick/MPV-Q';
 const DEFAULT_API_BASE = 'https://api.github.com';
-const UPDATE_ROOT = path.join(os.tmpdir(), 'mpcq-update');
+const UPDATE_ROOT = path.join(os.tmpdir(), 'mpvq-update');
 const STATUS_FILE = path.join(UPDATE_ROOT, 'status.json');
 const MAX_REDIRECTS = 5;
 
@@ -32,7 +32,7 @@ function compareVersions(a, b) {
 }
 
 function apiBase() {
-  return process.env.MPCQ_UPDATE_API_BASE || DEFAULT_API_BASE;
+  return process.env.MPVQ_UPDATE_API_BASE || DEFAULT_API_BASE;
 }
 
 function request(url, opts = {}, redirects = 0) {
@@ -42,7 +42,7 @@ function request(url, opts = {}, redirects = 0) {
     const mod = parsed.protocol === 'https:' ? https : http;
     const req = mod.request(url, {
       method: opts.method || 'GET',
-      headers: Object.assign({ 'User-Agent': 'MPC-Q-Updater', 'Accept': 'application/vnd.github+json' }, opts.headers || {})
+      headers: Object.assign({ 'User-Agent': 'MPV-Q-Updater', 'Accept': 'application/vnd.github+json' }, opts.headers || {})
     }, res => {
       const code = res.statusCode || 0;
       if (code >= 300 && code < 400 && res.headers.location) {
@@ -77,10 +77,10 @@ function readJson(res, limit = 2 * 1024 * 1024) {
   });
 }
 
-/** asset 名必须形如 MPC-Q-<版本>-win-x64.zip / win-x86.zip，防止被引导下载任意文件。 */
+/** asset 名必须形如 MPV-Q-<版本>-win-x64.zip / win-x86.zip，防止被引导下载任意文件。 */
 function assetNameFor(arch, version) {
   const suffix = arch === 'ia32' ? 'win-x86.zip' : 'win-x64.zip';
-  return `MPC-Q-${version}-${suffix}`;
+  return `MPV-Q-${version}-${suffix}`;
 }
 
 async function checkUpdate(currentVersion, arch) {
@@ -95,7 +95,7 @@ async function checkUpdate(currentVersion, arch) {
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const asset = assets.find(a => {
     const n = String(a.name || '');
-    return n.endsWith(suffix) && /^MPC-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/.test(n) && a.browser_download_url;
+    return n.endsWith(suffix) && /^MPV-Q-\d+\.\d+\.\d+-win-(x64|x86)\.zip$/.test(n) && a.browser_download_url;
   });
   const newer = compareVersions(version, currentVersion) > 0;
   return {
@@ -139,7 +139,7 @@ function downloadFile(url, dest, expectedSize, onProgress) {
     };
     const pump = (target, redirects = 0) => {
       const mod = target.startsWith('https:') ? https : http;
-      const req = mod.get(target, { headers: { 'User-Agent': 'MPC-Q-Updater' } }, res => {
+      const req = mod.get(target, { headers: { 'User-Agent': 'MPV-Q-Updater' } }, res => {
         const code = res.statusCode || 0;
         if (code >= 300 && code < 400 && res.headers.location) {
           res.resume();
@@ -216,7 +216,7 @@ function listZip(zipPath) {
 }
 
 /** 暂存目录完整解压后的标记文件名；没有它的暂存目录视为半成品，绝不能被安装。 */
-const READY_MARKER = '.mpcq-ready';
+const READY_MARKER = '.mpvq-ready';
 
 /**
  * 临时关闭 Electron 的 asar 支持再执行同步文件操作。
@@ -267,7 +267,7 @@ function stagingDir(version, arch) {
 function isStagingReady(version, arch) {
   const dir = stagingDir(version, arch);
   // 必须同时存在主程序与“解压完成”标记，半成品（例如解压中途失败留下的目录）不能被安装。
-  return fs.existsSync(path.join(dir, 'MPC-Q.exe')) && fs.existsSync(path.join(dir, READY_MARKER));
+  return fs.existsSync(path.join(dir, 'MPV-Q.exe')) && fs.existsSync(path.join(dir, READY_MARKER));
 }
 
 /** 下载 + 校验 + 解压到暂存目录；成功后返回暂存目录。 */
@@ -299,11 +299,11 @@ async function prepare(version, asset, arch, onProgress) {
     }
   }
   const entries = listZip(zipPath);
-  if (!entries.entries.some(e => /(^|\/)MPC-Q\.exe$/i.test(e.name))) throw new Error('更新包缺少主程序');
+  if (!entries.entries.some(e => /(^|\/)MPV-Q\.exe$/i.test(e.name))) throw new Error('更新包缺少主程序');
   try {
     fs.rmSync(dir, { recursive: true, force: true });
     extractZip(zipPath, dir, p => onProgress && onProgress({ phase: 'extract', ...p }));
-    if (!fs.existsSync(path.join(dir, 'MPC-Q.exe'))) throw new Error('更新包解压后缺少主程序');
+    if (!fs.existsSync(path.join(dir, 'MPV-Q.exe'))) throw new Error('更新包解压后缺少主程序');
     fs.writeFileSync(path.join(dir, READY_MARKER), String(version || ''));
   } catch (e) {
     // 失败时清掉半成品暂存目录与可能损坏的缓存 zip，避免后续再拿它去安装或反复失败。

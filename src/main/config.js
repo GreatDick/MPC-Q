@@ -4,20 +4,35 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const APP_NAME = 'MPC-Q';
+const APP_NAME = 'MPV-Q';
 const APPDATA_BASE = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
 const DATA_DIR = path.join(APPDATA_BASE, APP_NAME);
-// 从旧名 Aurora Player 升级时保留用户配置与 mpv 配置目录。
-const LEGACY_DATA_DIR = path.join(APPDATA_BASE, 'Aurora Player');
-if (!fs.existsSync(DATA_DIR) && fs.existsSync(LEGACY_DATA_DIR)) {
-  try { fs.renameSync(LEGACY_DATA_DIR, DATA_DIR); } catch (e) { /* 只读目录时跳过 */ }
+// 从旧品牌 MPC-Q / Aurora Player 升级时保留用户配置、NAS 连接、续播记录与 mpv 配置目录。
+const LEGACY_DATA_DIRS = [
+  path.join(APPDATA_BASE, 'MPC-Q'),
+  path.join(APPDATA_BASE, 'Aurora Player')
+];
+if (!fs.existsSync(DATA_DIR)) {
+  for (const legacyDir of LEGACY_DATA_DIRS) {
+    if (!fs.existsSync(legacyDir)) continue;
+    try {
+      fs.renameSync(legacyDir, DATA_DIR);
+      break;
+    } catch (e) {
+      // 跨卷或旧目录被占用时退化为递归复制，保证设置不丢。
+      try {
+        fs.cpSync(legacyDir, DATA_DIR, { recursive: true, errorOnExist: false, force: false });
+        break;
+      } catch (e2) { /* 只读目录时跳过 */ }
+    }
+  }
 }
 const MPV_CONFIG_DIR = path.join(DATA_DIR, 'mpv');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const DEFAULT_SCREENSHOT_DIR = path.join(os.homedir(), 'Pictures', APP_NAME);
 // 随播放器分发的 mpv 脚本，首次运行时复制到配置目录的 scripts/。
 const BUNDLED_PLUGINS = [
-  { name: 'mpcq_bridge.lua', source: path.join(__dirname, '..', 'plugins', 'mpcq_bridge.lua') },
+  { name: 'mpvq_bridge.lua', source: path.join(__dirname, '..', 'plugins', 'mpvq_bridge.lua') },
   { name: 'danmaku_xml.lua', source: path.join(__dirname, '..', 'plugins', 'danmaku_xml.lua') }
 ];
 
@@ -39,7 +54,7 @@ const DEFAULT_SETTINGS = {
     speed: 1,
     keepOpen: true,
     recentFiles: [],      // 最近播放的文件路径（最新在前，最多 20 条）
-    // 网络存储（SMB/WebDAV）稳定续播位置：key 为稳定来源（UNC 或 mpcq-nas://...），避免 WebDAV 临时代理地址变化后丢进度。
+    // 网络存储（SMB/WebDAV）稳定续播位置：key 为稳定来源（UNC 或 mpvq-nas://...），避免 WebDAV 临时代理地址变化后丢进度。
     resumePositions: {}
   },
   video: {
@@ -106,7 +121,7 @@ const DEFAULT_SETTINGS = {
   }
 };
 
-const DEFAULT_MPV_CONF = `# MPC-Q — mpv 配置
+const DEFAULT_MPV_CONF = `# MPV-Q — mpv 配置
 # 这里的内容会被 mpv 原生读取，可自由修改。
 # 详细说明见 https://mpv.io/manual/master/
 
@@ -135,7 +150,7 @@ slang=zh,en,chi,eng
 osd-border-style=opaque-box
 `;
 
-const DEFAULT_INPUT_CONF = `# MPC-Q — 按键绑定
+const DEFAULT_INPUT_CONF = `# MPV-Q — 按键绑定
 # 语法与 mpv 原生 input.conf 完全一致。
 # 支持 Lua/JS 脚本通过 script-binding 调用。
 
@@ -180,7 +195,7 @@ function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
 // mpv stats 信息面板配色：ASS 颜色按 BBGGRR 顺序书写（不是 RGB）。
 // 标签白色粗体、数值暖黄色（#FFE08A），配合深色半透明底框，避免蓝色系同色且亮画面看不清。
 // ass_b1 / ass_b0 会覆盖 stats.lua 中 bold() 的前景色：标签白色，标签结束后恢复数值暖黄色。
-const STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
+const STATS_OPTS_CONTENT = `# MPV-Q — Tab 信息面板配色
 # ASS 颜色格式 BBGGRR；白色粗体标签 + 暖黄色数值 + 深色底框，亮暗画面都可读。
 font_color=8AE0FF
 ass_b1={\\b1\\1c&HFFFFFF&}
@@ -195,7 +210,7 @@ plot_bg_border_color=3A4650
 
 // v1.13.0 的旧默认配色（全屏同色、无底框）。只迁移“完全未改动”的旧默认文件，
 // 用户自行改过 stats.conf 时保持原样。
-const LEGACY_STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
+const LEGACY_STATS_OPTS_CONTENT = `# MPV-Q — Tab 信息面板配色
 # ASS 颜色格式 BBGGRR；FFDC78 是浅青色，配黑色描边保证亮画面下可读。
 font_color=FFDC78
 border_color=000000
@@ -206,7 +221,7 @@ plot_bg_color=1A1A1A
 `;
 
 // v1.15.4 的默认配色：当时误把 RGB 写成 BBGGRR（FFF3D8 实际显示为浅蓝），一并迁移修正。
-const V154_STATS_OPTS_CONTENT = `# MPC-Q — Tab 信息面板配色
+const V154_STATS_OPTS_CONTENT = `# MPV-Q — Tab 信息面板配色
 # ASS 颜色格式 BBGGRR；白色粗体标签 + 亮青色数值 + 深色底框，亮暗画面都可读。
 font_color=FFF3D8
 ass_b1={\\b1\\1c&HFFFFFF&}
@@ -299,12 +314,12 @@ function ensureInputBindings(dir) {
     // 只处理真正的活动绑定行（行首 q/f），注释行保持不变。
     if (/^\s*q\s+quit\b/im.test(text)) {
       text = text.replace(/^(\s*)q\s+quit\b.*$/gim,
-        '$1# q quit  # MPC-Q：退出由外壳保存进度后统一处理，避免 mpv 单独退出导致没有画面');
+        '$1# q quit  # MPV-Q：退出由外壳保存进度后统一处理，避免 mpv 单独退出导致没有画面');
       changed = true;
     }
     if (/^\s*f\s+cycle\s+fullscreen\b/im.test(text)) {
       text = text.replace(/^(\s*)f\s+cycle\s+fullscreen\b.*$/gim,
-        '$1# f cycle fullscreen  # MPC-Q：全屏由外壳接管，避免 mpv 脱离嵌入窗口');
+        '$1# f cycle fullscreen  # MPV-Q：全屏由外壳接管，避免 mpv 脱离嵌入窗口');
       changed = true;
     }
     const additions = [];
@@ -319,14 +334,54 @@ function ensureInputBindings(dir) {
   } catch (e) { /* 只读配置目录时跳过 */ }
 }
 
-/** 清理旧品牌遗留的桥接脚本，避免与新的 mpcq_bridge.lua 重复绑定右键/滚轮。 */
+/** 清理旧品牌遗留的桥接脚本，避免与新的 mpvq_bridge.lua 重复绑定右键/滚轮。 */
 function removeLegacyBridge(dir) {
   try {
+    // MPC-Q 时代的内置桥接脚本：名字与 user-data 命名空间都已更换，残留会导致重复绑定。
+    const previous = path.join(dir, 'scripts', 'mpcq_bridge.lua');
+    if (fs.existsSync(previous)) fs.unlinkSync(previous);
     const legacy = path.join(dir, 'scripts', 'aurora_bridge.lua');
-    if (!fs.existsSync(legacy)) return;
-    const text = fs.readFileSync(legacy, 'utf8');
-    if (text.includes('Aurora Player 输入桥接脚本')) fs.unlinkSync(legacy);
+    if (fs.existsSync(legacy)) {
+      const text = fs.readFileSync(legacy, 'utf8');
+      if (text.includes('Aurora Player 输入桥接脚本')) fs.unlinkSync(legacy);
+    }
   } catch (e) { /* 只读或无权限时忽略 */ }
+}
+
+/** 将旧品牌写入的 WebDAV 稳定引用 mpvq-nas 旧 scheme 统一迁移为新 scheme。 */
+function migrateLegacyBranding(settings) {
+  const oldScheme = /^mpcq-nas:\/\//i;
+  const fix = v => (typeof v === 'string' ? v.replace(oldScheme, 'mpvq-nas://') : v);
+  try {
+    const pb = settings && settings.playback;
+    if (pb) {
+      if (Array.isArray(pb.recentFiles)) pb.recentFiles = pb.recentFiles.map(fix);
+      if (pb.resumePositions && typeof pb.resumePositions === 'object' && !Array.isArray(pb.resumePositions)) {
+        const migrated = {};
+        for (const [k, v] of Object.entries(pb.resumePositions)) {
+          const nk = fix(k);
+          if (!(nk in migrated)) migrated[nk] = v;
+        }
+        pb.resumePositions = migrated;
+      }
+    }
+  } catch (e) { /* 个别异常字段不影响加载 */ }
+  return settings;
+}
+
+/** 更新旧配置文件中由旧品牌写入的注释头（仅替换标准注释前缀，不改动用户内容）。 */
+function migrateBrandComments(dir) {
+  for (const rel of ['mpv.conf', 'input.conf', path.join('script-opts', 'stats.conf')]) {
+    try {
+      const file = path.join(dir, rel);
+      if (!fs.existsSync(file)) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      const next = text
+        .replace(/# MPC-Q(?=[ —-])/g, '# MPV-Q')
+        .replace(/# MPC-Q：/g, '# MPV-Q：');
+      if (next !== text) fs.writeFileSync(file, next, 'utf8');
+    } catch (e) { /* 只读或无权限时忽略 */ }
+  }
 }
 
 function deepMerge(target, source) {
@@ -367,6 +422,7 @@ class ConfigManager {
     ensureOsdBorderStyleConfig(MPV_CONFIG_DIR);
     ensureInputBindings(MPV_CONFIG_DIR);
     ensureStatsStyle(MPV_CONFIG_DIR);
+    migrateBrandComments(MPV_CONFIG_DIR);
     this.installBundledPlugins(MPV_CONFIG_DIR);
     removeLegacyBridge(MPV_CONFIG_DIR);
     const custom = this.getMpvConfigDir();
@@ -376,6 +432,7 @@ class ConfigManager {
       ensureOsdBorderStyleConfig(custom);
       ensureInputBindings(custom);
       ensureStatsStyle(custom);
+      migrateBrandComments(custom);
       this.installBundledPlugins(custom);
       removeLegacyBridge(custom);
     }
@@ -396,7 +453,16 @@ class ConfigManager {
   load() {
     try {
       const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-      return deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), raw);
+      const merged = deepMerge(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), raw);
+      const before = JSON.stringify(merged.playback || null);
+      const migrated = migrateLegacyBranding(merged);
+      if (JSON.stringify(migrated.playback || null) !== before) {
+        try {
+          fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
+          fs.writeFileSync(SETTINGS_FILE, JSON.stringify(migrated, null, 2), 'utf8');
+        } catch (e) { /* 只读目录时仅在内存中迁移 */ }
+      }
+      return migrated;
     } catch (e) {
       return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
     }

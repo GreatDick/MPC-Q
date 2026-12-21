@@ -1,5 +1,5 @@
 --[[
-MPC-Q / mpv plugin: Bilibili XML danmaku
+MPV-Q / mpv plugin: Bilibili XML danmaku
 ------------------------------------------------
 把 B 站 XML 弹幕转换成 ASS 字幕轨道，由 mpv/libass 原生渲染。
 
@@ -7,7 +7,7 @@ MPC-Q / mpv plugin: Bilibili XML danmaku
   * 自动寻找与视频同名的 .xml（也支持 danmaku/ 子目录）
   * 滚动(1/6/高级)、顶部(5)、底部(4) 三种模式，颜色/字号按 XML 还原
   * 同名 XML 为 raw deflate/zlib/gzip 压缩时，调用随播放器分发的
-    danmaku-unpack.exe 解压（MPC-Q 自动设置 MPCQ_MPV_DIR）
+    danmaku-unpack.exe 解压（MPV-Q 自动设置 MPVQ_MPV_DIR）
   * Ctrl+D 开关；script-message danmaku_xml <toggle|load|off|reload>
 
 选项（mpv.conf 中 script-opts=danmaku_xml-key=value,...）：
@@ -113,7 +113,7 @@ end
 
 local function helper_path()
   if opts.helper and opts.helper ~= '' then return opts.helper end
-  local dir = os.getenv('MPCQ_MPV_DIR')
+  local dir = os.getenv('MPVQ_MPV_DIR')
   if dir and dir ~= '' then return utils.join_path(dir, 'danmaku-unpack.exe') end
   local configured = mp.command_native({ 'expand-path', '~~/danmaku-unpack.exe' })
   if configured and exists(configured) then return configured end
@@ -143,7 +143,7 @@ local function read_xml(xml_path)
       return nil, 'XML 为压缩格式，但未找到 danmaku-unpack.exe'
     end
     counter = counter + 1
-    target = utils.join_path(temp_dir(), string.format('mpcq-danmaku-%d-%d.txt',
+    target = utils.join_path(temp_dir(), string.format('mpvq-danmaku-%d-%d.txt',
       os.time(), counter))
     local res = utils.subprocess({ args = { helper, xml_path, target }, cancellable = false })
     if not res or res.status ~= 0 or not exists(target) then
@@ -285,7 +285,7 @@ local function load(xml_path, manual)
     return false
   end
   counter = counter + 1
-  local ass = utils.join_path(temp_dir(), string.format('mpcq-danmaku-%d-%d.ass', os.time(), counter))
+  local ass = utils.join_path(temp_dir(), string.format('mpvq-danmaku-%d-%d.ass', os.time(), counter))
   local n = generate_ass(xml, ass)
   if n == 0 then
     os.remove(ass)

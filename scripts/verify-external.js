@@ -18,7 +18,7 @@ const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9294;
 const ORIG = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/';
-const TMP = path.join(os.tmpdir(), 'mpcq-external-test-' + process.pid);
+const TMP = path.join(os.tmpdir(), 'mpvq-external-test-' + process.pid);
 const MEDIA_DIR = path.join(TMP, 'media');
 const APPDATA = path.join(TMP, 'appdata');
 fs.mkdirSync(MEDIA_DIR, { recursive: true });
@@ -68,11 +68,11 @@ async function targetOf(predicate, timeout = 30000) {
   }
   return null;
 }
-const settingsFile = path.join(APPDATA, 'MPC-Q', 'settings.json');
+const settingsFile = path.join(APPDATA, 'MPV-Q', 'settings.json');
 function readDiskSettings() { try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch (e) { return {}; } }
 
 async function launch() {
-  const env = { ...process.env, APPDATA, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1' };
+  const env = { ...process.env, APPDATA, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const exe = path.join(ROOT, 'node_modules/electron/dist/electron.exe');
   const child = spawn(exe, ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -83,7 +83,7 @@ async function launch() {
   if (!target) throw new Error('main page missing: ' + logs.slice(-2000));
   const ws = await openWs(target.webSocketDebuggerUrl);
   for (let i = 0; i < 60; i++) {
-    if (await ev(ws, `!!window.__mpcq && !!window.__mpcq.player`)) break;
+    if (await ev(ws, `!!window.__mpvq && !!window.__mpvq.player`)) break;
     await sleep(300);
   }
   await sleep(700);
@@ -91,14 +91,14 @@ async function launch() {
 }
 async function closeApp(app) {
   if (!app || !app.child || app.child.exitCode !== null) return;
-  try { await ev(app.ws, `window.mpcq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
+  try { await ev(app.ws, `window.mpvq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
   await new Promise(r => { app.child.once('exit', r); setTimeout(() => { try { app.child.kill(); } catch (e) {} r(); }, 8000); });
 }
 const applyRaw = async (ws, patch) => ev(ws,
-  `(async()=>{try{await window.mpcq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
+  `(async()=>{try{await window.mpvq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
 const apply = async (ws, patch) => { const r = await applyRaw(ws, patch); await sleep(350); return r; };
 const props = async (ws, names) => {
-  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`)); }
+  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`)); }
   catch (e) { return {}; }
 };
 const propStr = v => { try { return JSON.stringify(v); } catch (e) { return String(v); } };
@@ -125,7 +125,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
     });
 
     // ===== 1. 自动播放下一集：单文件同目录自然排序连播 =====
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(EP1)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(EP1)}], false); true`);
     await sleep(900);
     let p = await props(ws, ['path', 'playlist', 'playlist-pos', 'eof-reached']);
     check('单文件打开：播放列表只有 1 项并开始播放第 1 集',
@@ -160,7 +160,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
 
     // ===== 2. 关闭自动播放下一项 =====
     await apply(ws, { playback: { autoplayNext: false, keepOpen: true } });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(EP1)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(EP1)}], false); true`);
     await sleep(3400);
     p = await props(ws, ['path', 'playlist', 'eof-reached']);
     check('关闭自动播放下一项：第 1 集播完停住，不切第 2 集',
@@ -169,7 +169,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
 
     // ===== 2b. 关闭「保持画面」（keep-open=no）时自动连播仍生效 =====
     await apply(ws, { playback: { autoplayNext: true, keepOpen: false, loopMode: 'off' } });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(EP1)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(EP1)}], false); true`);
     const koEp2 = await waitFor(async () => {
       const q = await props(ws, ['path', 'playlist']);
       return normPath(q.path) === normPath(EP2) ? q : null;
@@ -181,7 +181,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
 
     // ===== 3. 单文件循环：不触发同目录连播 =====
     await apply(ws, { playback: { autoplayNext: true, loopMode: 'one' } });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(EP1)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(EP1)}], false); true`);
     await sleep(3300);
     p = await props(ws, ['path', 'playlist', 'time-pos', 'loop-file', 'eof-reached']);
     check('单文件循环时不自动追加下一集',
@@ -190,7 +190,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
 
     // ===== 4. 显式多文件列表不触发同目录追加 =====
     await apply(ws, { playback: { autoplayNext: true, loopMode: 'off' } });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(EP2)}, ${JSON.stringify(EP1)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(EP2)}, ${JSON.stringify(EP1)}], false); true`);
     await sleep(5400);
     p = await props(ws, ['path', 'playlist', 'eof-reached']);
     check('显式多文件播放列表播到末尾不追加同目录文件',
@@ -199,7 +199,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
 
     // ===== 5. 外部滤镜：写入 mpv 并与响度归一化组合 =====
     // 模拟用户在 mpv.conf / 脚本里已有的基础滤镜：外部滤镜必须追加而不是覆盖它
-    await ev(ws, `window.mpcq.mpv('vf',['add','lavfi=[hflip]']); true`);
+    await ev(ws, `window.mpvq.mpv('vf',['add','lavfi=[hflip]']); true`);
     await sleep(200);
     let r = await apply(ws, { external: { videoFilters: 'lavfi=[negate]', audioFilters: 'lavfi=[volume=0.5]' } });
     check('合法外部滤镜保存成功', r === 'OK', r);
@@ -240,7 +240,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
     check('外部解码器保存成功并写入 mpv vd/ad', r === 'OK' && String(p.vd).includes('h264') && String(p.ad).includes('aac'), JSON.stringify({ vd: p.vd, ad: p.ad }));
 
     await apply(ws, { playback: { autoplayNext: false } });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(EP1)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(EP1)}], false); true`);
     const decoded = await waitFor(async () => {
       const q = await props(ws, ['path', 'time-pos', 'video-codec', 'audio-codec']);
       return normPath(q.path) === normPath(EP1) && typeof q['time-pos'] === 'number' && q['time-pos'] > 0.8 ? q : null;
@@ -263,7 +263,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
 
     // ===== 7. 外部渲染器参数校验 =====
     r = await apply(ws, { external: { vo: 'gpu', gpuApi: 'd3d11', gpuContext: 'd3d11' } });
-    let saved = await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`);
+    let saved = await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getSettings()))()`);
     let disk = readDiskSettings();
     check('合法外部渲染器设置保存成功并落盘',
       r === 'OK' && JSON.parse(saved).external.vo === 'gpu' &&
@@ -279,11 +279,11 @@ async function waitFor(fn, timeout = 7000, step = 200) {
     check('不支持的视频输出驱动被拒绝', String(r).startsWith('ERR:') && /不支持的视频渲染器/.test(String(r)), r);
 
     // ===== 8. 设置窗口「扩展」页 UI =====
-    await ev(ws, `window.mpcq.settingsOpen('external'); true`);
+    await ev(ws, `window.mpvq.settingsOpen('external'); true`);
     const stTarget = await targetOf(t => t.type === 'page' && t.url.includes('settings.html'), 10000);
     if (!stTarget) throw new Error('settings window missing');
     const sws = await openWs(stTarget.webSocketDebuggerUrl);
-    for (let i = 0; i < 40; i++) { if (await ev(sws, `!!window.__mpcqSettings && !!document.querySelector('[data-key="external.videoFilters"]')`)) break; await sleep(250); }
+    for (let i = 0; i < 40; i++) { if (await ev(sws, `!!window.__mpvqSettings && !!document.querySelector('[data-key="external.videoFilters"]')`)) break; await sleep(250); }
     const ui = JSON.parse(await ev(sws, `JSON.stringify({
       title: document.getElementById('settings-title').textContent,
       nav: Array.from(document.querySelectorAll('#settings-nav .nav-item')).map(b=>b.dataset.section),
@@ -315,7 +315,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
     const linked = JSON.parse(await ev(sws, `JSON.stringify({
       api: document.querySelector('.dd[data-key="external.gpuApi"] .dd-value').dataset.value,
       ctx: document.querySelector('.dd[data-key="external.gpuContext"] .dd-value').dataset.value,
-      stateCtx: window.__mpcqSettings.settings.external.gpuContext
+      stateCtx: window.__mpvqSettings.settings.external.gpuContext
     })`));
     check('切换 GPU 接口为 Vulkan 时上下文自动切换为 winvk',
       linked.api === 'vulkan' && linked.ctx === 'winvk' && linked.stateCtx === 'winvk', JSON.stringify(linked));
@@ -354,7 +354,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
 
     // 清理运行中的滤镜，保持重启场景干净
     // 切换到自定义渲染器时播放内核已热重启，运行中手动追加的基础滤镜被清空；这里重新模拟 mpv.conf 里的基础滤镜。
-    await ev(ws, `window.mpcq.mpv('vf',['add','lavfi=[hflip]']); true`);
+    await ev(ws, `window.mpvq.mpv('vf',['add','lavfi=[hflip]']); true`);
     await sleep(150);
     await apply(ws, { external: { videoFilters: '', audioFilters: '', videoDecoder: '', audioDecoder: '' } });
     p = await props(ws, ['vf', 'af']);
@@ -374,7 +374,7 @@ async function waitFor(fn, timeout = 7000, step = 200) {
       JSON.stringify({ vo: p.vo, 'gpu-api': p['gpu-api'], 'gpu-context': p['gpu-context'] }));
 
     await apply(ws, { audio: { audioDevice: 'null' }, playback: { autoplayNext: false } });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(EP1)}], false); true`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(EP1)}], false); true`);
     const playing = await waitFor(async () => {
       const q = await props(ws, ['path', 'time-pos', 'video-codec']);
       return normPath(q.path) === normPath(EP1) && typeof q['time-pos'] === 'number' && q['time-pos'] > 0.6 ? q : null;

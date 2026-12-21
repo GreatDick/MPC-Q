@@ -92,9 +92,9 @@ function findNotepad() {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
-  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
-  const cwd = process.env.MPCQ_CWD || ROOT;
-  const args = [...(process.env.MPCQ_EXE ? [] : ['.']), `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'];
+  const exe = process.env.MPVQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const cwd = process.env.MPVQ_CWD || ROOT;
+  const args = [...(process.env.MPVQ_EXE ? [] : ['.']), `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'];
   const child = spawn(exe, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
   child.stdout.on('data', d => { logs += d.toString(); });
@@ -117,8 +117,8 @@ function findNotepad() {
     await sleep(1500);
 
     // 1) 播放器自身不得有全局钩子
-    const proto = await ev(ws, `JSON.stringify({mpcq:typeof window.mpcq, dbg:typeof (window.mpcq&&window.mpcq.debugLayout), ready:!!window.__mpcq})`);
-    const hooksRaw = await ev(ws, `(async()=>{const d=await window.mpcq.debugLayout();return JSON.stringify(d.hooks)})()`);
+    const proto = await ev(ws, `JSON.stringify({mpvq:typeof window.mpvq, dbg:typeof (window.mpvq&&window.mpvq.debugLayout), ready:!!window.__mpvq})`);
+    const hooksRaw = await ev(ws, `(async()=>{const d=await window.mpvq.debugLayout();return JSON.stringify(d.hooks)})()`);
     const hooks = JSON.parse(hooksRaw);
     check('播放器未安装全局鼠标/键盘钩子', hooks.mouse === false && hooks.keyboard === false, JSON.stringify(hooks));
 
@@ -154,7 +154,7 @@ function findNotepad() {
 
     // 4) 持续运行一段时间后重复验证（用户反馈"运行一会儿"后失效）
     await sleep(20000);
-    const hooks2 = JSON.parse(await ev(ws, `(async()=>{const d=await window.mpcq.debugLayout();return JSON.stringify(d.hooks)})()`));
+    const hooks2 = JSON.parse(await ev(ws, `(async()=>{const d=await window.mpvq.debugLayout();return JSON.stringify(d.hooks)})()`));
     check('运行 20 秒后仍无全局钩子', hooks2.mouse === false && hooks2.keyboard === false, JSON.stringify(hooks2));
 
     keybd_event(0x12, 0, 0, 0n); press(0x46); keybd_event(0x12, 0, 2, 0n);
@@ -168,7 +168,7 @@ function findNotepad() {
       await new Promise(r=>setTimeout(r,400));
       const open=document.body.classList.contains('side-panel-open')&&!document.getElementById('playlist-panel').classList.contains('hidden');
       const r=document.getElementById('video-area').getBoundingClientRect();
-      window.__mpcqPanels.hideAll();
+      window.__mpvqPanels.hideAll();
       const closed=!document.body.classList.contains('side-panel-open');
       return JSON.stringify({open,closed,videoWidth:r.width});})()`);
     const p = JSON.parse(panelOk);

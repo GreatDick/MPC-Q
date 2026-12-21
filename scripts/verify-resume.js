@@ -51,9 +51,9 @@ async function targetOf(predicate, timeout = 30000) {
   return null;
 }
 async function launch(env) {
-  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
-  const cwd = process.env.MPCQ_CWD || ROOT;
-  const baseArgs = process.env.MPCQ_EXE ? [] : ['.'];
+  const exe = process.env.MPVQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const cwd = process.env.MPVQ_CWD || ROOT;
+  const baseArgs = process.env.MPVQ_EXE ? [] : ['.'];
   const child = spawn(exe, [...baseArgs, `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
     { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
@@ -61,7 +61,7 @@ async function launch(env) {
   const target = await targetOf(t => t.type === 'page' && t.url.includes('index.html'));
   if (!target) throw new Error('main page missing: ' + logs.slice(-2000));
   const ws = await openWs(target.webSocketDebuggerUrl);
-  for (let i = 0; i < 60; i++) { if (await ev(ws, 100 + i, `!!window.__mpcq && !!window.__mpcq.player`)) break; await sleep(300); }
+  for (let i = 0; i < 60; i++) { if (await ev(ws, 100 + i, `!!window.__mpvq && !!window.__mpvq.player`)) break; await sleep(300); }
   await sleep(600);
   return { child, ws };
 }
@@ -75,7 +75,7 @@ async function closeGracefully(ws, child) {
   await new Promise(r => { child.once('exit', r); setTimeout(() => { child.kill(); r(); }, 5000); });
 }
 function watchLaterDir() {
-  return path.join(process.env.APPDATA || '', 'MPC-Q', 'mpv', 'watch_later');
+  return path.join(process.env.APPDATA || '', 'MPV-Q', 'mpv', 'watch_later');
 }
 function clearRecords() {
   const dir = watchLaterDir();
@@ -98,26 +98,26 @@ function hasRecord() {
     const ws = app.ws;
 
     // 1. 播放到可记忆位置，按「停止」，检查记录写入。
-    await ev(ws, 200, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(ws, 200, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(1800);
-    await ev(ws, 201, `window.mpcq.mpv('set_property',['pause',true]); true`);
+    await ev(ws, 201, `window.mpvq.mpv('set_property',['pause',true]); true`);
     await sleep(200);
-    const beforeStop = await jev(ws, 202, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos'])))()`);
+    const beforeStop = await jev(ws, 202, `(async()=>JSON.stringify(await window.mpvq.getProps(['time-pos'])))()`);
     check('播放中取得播放点', typeof beforeStop['time-pos'] === 'number' && beforeStop['time-pos'] > 0.3,
       JSON.stringify(beforeStop));
 
-    await ev(ws, 203, `window.mpcq.signalStop(); true`);
+    await ev(ws, 203, `window.mpvq.signalStop(); true`);
     await sleep(700);
     check('停止后写入续播记录', hasRecord(), `dir=${watchLaterDir()}`);
-    const afterStop = await jev(ws, 204, `(async()=>JSON.stringify(await window.mpcq.getProps(['path','playlist'])))()`);
+    const afterStop = await jev(ws, 204, `(async()=>JSON.stringify(await window.mpvq.getProps(['path','playlist'])))()`);
     check('停止后播放列表已清空',
       !afterStop.path && Array.isArray(afterStop.playlist) && afterStop.playlist.length === 0,
       JSON.stringify(afterStop));
 
     // 2. 不关闭播放器，重新打开同一文件，应从停止处继续。
-    await ev(ws, 205, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(ws, 205, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(1600);
-    const resumed = await jev(ws, 206, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','path'])))()`);
+    const resumed = await jev(ws, 206, `(async()=>JSON.stringify(await window.mpvq.getProps(['time-pos','path'])))()`);
     check('不关闭播放器重播能从停止点续播',
       typeof resumed['time-pos'] === 'number' && resumed['time-pos'] > 0.4,
       `before=${beforeStop['time-pos']} after=${resumed['time-pos']}`);
@@ -136,9 +136,9 @@ function hasRecord() {
     await closeApp(app.child);
     app = null;
     app = await launch(env);
-    await ev(app.ws, 210, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(app.ws, 210, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(1600);
-    const afterRestart = await jev(app.ws, 211, `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos'])))()`);
+    const afterRestart = await jev(app.ws, 211, `(async()=>JSON.stringify(await window.mpvq.getProps(['time-pos'])))()`);
     check('关闭重开后仍能续播', typeof afterRestart['time-pos'] === 'number' && afterRestart['time-pos'] > 0.4,
       JSON.stringify(afterRestart));
 
@@ -147,36 +147,36 @@ function hasRecord() {
     app = null;
     app = await launch(env);
     const ws2 = app.ws;
-    const beforeFirst = await jev(ws2, 220, `(async()=>JSON.stringify(await window.mpcq.getProps(['path','time-pos'])))()`);
-    const layout2 = await jev(ws2, 221, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+    const beforeFirst = await jev(ws2, 220, `(async()=>JSON.stringify(await window.mpvq.getProps(['path','time-pos'])))()`);
+    const layout2 = await jev(ws2, 221, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     const mainHwnd = BigInt(layout2.parentHwnd || '0');
     let firstDouble = null;
     for (let attempt = 0; attempt < 3 && !firstDouble; attempt++) {
-      await ev(ws2, 222 + attempt * 3, `window.mpcq.focusMain(); true`);
+      await ev(ws2, 222 + attempt * 3, `window.mpvq.focusMain(); true`);
       forceForeground(mainHwnd);
       await sleep(220);
-      await ev(ws2, 223 + attempt * 3, `window.mpcq.simulateDoubleClick(); true`);
+      await ev(ws2, 223 + attempt * 3, `window.mpvq.simulateDoubleClick(); true`);
       await sleep(1100);
-      const st = await jev(ws2, 224 + attempt * 3, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+      const st = await jev(ws2, 224 + attempt * 3, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
       if (st.native && st.native.stats && Number(st.native.stats.dblclick) > 0) firstDouble = st;
     }
     await sleep(900);
-    const afterFirst = await jev(ws2, 232, `(async()=>JSON.stringify(await window.mpcq.getProps(['path','time-pos'])))()`);
+    const afterFirst = await jev(ws2, 232, `(async()=>JSON.stringify(await window.mpvq.getProps(['path','time-pos'])))()`);
     check('关闭重开后首次双击播放上次文件并从记录位置续播',
       !beforeFirst.path && !!firstDouble && firstDouble.lastDoubleClickAction === 'replay' &&
       !!afterFirst.path && typeof afterFirst['time-pos'] === 'number' && afterFirst['time-pos'] > 0.4,
       `before=${JSON.stringify(beforeFirst)} action=${firstDouble && firstDouble.lastDoubleClickAction} after=${JSON.stringify(afterFirst)}`);
 
     // 5. 关闭「记住播放位置」后，停止不再写记录。
-    const settingsPath = path.join(process.env.APPDATA || '', 'MPC-Q', 'settings.json');
+    const settingsPath = path.join(process.env.APPDATA || '', 'MPV-Q', 'settings.json');
     const backup = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
     try {
-      await ev(app.ws, 212, `window.mpcq.setSettings({playback:{rememberPos:false}}); true`);
+      await ev(app.ws, 212, `window.mpvq.setSettings({playback:{rememberPos:false}}); true`);
       await sleep(300);
       clearRecords();
-      await ev(app.ws, 213, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+      await ev(app.ws, 213, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
       await sleep(1200);
-      await ev(app.ws, 214, `window.mpcq.signalStop(); true`);
+      await ev(app.ws, 214, `window.mpvq.signalStop(); true`);
       await sleep(600);
       check('关闭记住播放位置后停止不写记录', !hasRecord(), `dir=${watchLaterDir()}`);
     } finally {
@@ -185,12 +185,12 @@ function hasRecord() {
 
     // 6. 正常播到片尾：记录必须被清掉，重开（含退出再打开）从头播放。
     // 本段验证的是「播完后停在片尾」的续播语义，关闭自动播放下一集，避免同目录自动连播切到别的文件。
-    await ev(app.ws, 215, `window.mpcq.setSettings({playback:{rememberPos:true, autoplayNext:false}}); true`);
+    await ev(app.ws, 215, `window.mpvq.setSettings({playback:{rememberPos:true, autoplayNext:false}}); true`);
     await sleep(300);
     clearRecords();
-    await ev(app.ws, 216, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(app.ws, 216, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(7200); // 测试片约 6 秒，留出播完并进入 keep-open 的时间
-    const eofProps = await jev(app.ws, 217, `(async()=>JSON.stringify(await window.mpcq.getProps(['eof-reached','time-pos','duration'])))()`);
+    const eofProps = await jev(app.ws, 217, `(async()=>JSON.stringify(await window.mpvq.getProps(['eof-reached','time-pos','duration'])))()`);
     check('视频已播到片尾', eofProps['eof-reached'] === true, JSON.stringify(eofProps));
     const eofUi = await jev(app.ws, 2171, `JSON.stringify({
       seek: document.getElementById('seekbar').value,
@@ -208,17 +208,17 @@ function hasRecord() {
     await sleep(800); // mpv 退出时文件落盘有短暂延迟
     check('正常退出后仍不写片尾记录', !hasRecord(), `dir=${watchLaterDir()}`);
     app = await launch(env);
-    await ev(app.ws, 218, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+    await ev(app.ws, 218, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
     await sleep(600); // 只等文件稳定加载，不要等播到 1 秒以上
     const afterEofRestart = await jev(app.ws, 219,
-      `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','pause','eof-reached','duration'])))()`);
+      `(async()=>JSON.stringify(await window.mpvq.getProps(['time-pos','pause','eof-reached','duration'])))()`);
     check('播完的视频关闭重开后从头播放',
       typeof afterEofRestart['time-pos'] === 'number' && afterEofRestart['time-pos'] < 1.2 &&
       afterEofRestart['eof-reached'] === false,
       JSON.stringify(afterEofRestart));
     await sleep(650);
     const afterEofAdvance = await jev(app.ws, 2191,
-      `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','pause'])))()`);
+      `(async()=>JSON.stringify(await window.mpvq.getProps(['time-pos','pause'])))()`);
     check('播完重开后自动继续播放，无需再次点击播放',
       afterEofRestart.pause === false && afterEofAdvance.pause === false &&
       typeof afterEofAdvance['time-pos'] === 'number' &&
@@ -234,18 +234,18 @@ function hasRecord() {
     // 7. 同一次运行中再次播完，再打开同一文件也要立刻自动从头播放。
     await sleep(5200);
     const sameEof = await jev(app.ws, 2193,
-      `(async()=>JSON.stringify(await window.mpcq.getProps(['eof-reached'])))()`);
+      `(async()=>JSON.stringify(await window.mpvq.getProps(['eof-reached'])))()`);
     check('同会话内再次播到片尾', sameEof['eof-reached'] === true, JSON.stringify(sameEof));
-    await ev(app.ws, 2194, `window.mpcq.replayRecent(); true`);
+    await ev(app.ws, 2194, `window.mpvq.replayRecent(); true`);
     await sleep(600);
     const sameReplay = await jev(app.ws, 2195,
-      `(async()=>JSON.stringify(await window.mpcq.getProps(['time-pos','pause','eof-reached'])))()`);
+      `(async()=>JSON.stringify(await window.mpvq.getProps(['time-pos','pause','eof-reached'])))()`);
     check('同会话内播完重播会自动从头播放',
       typeof sameReplay['time-pos'] === 'number' && sameReplay['time-pos'] < 1.2 &&
       sameReplay.pause === false && sameReplay['eof-reached'] === false,
       JSON.stringify(sameReplay));
 
-    await ev(app.ws, 220, `window.mpcq.setSettings({playback:{autoplayNext:true}}); true`);
+    await ev(app.ws, 220, `window.mpvq.setSettings({playback:{autoplayNext:true}}); true`);
     await sleep(250);
     await closeApp(app.child);
     app = null;

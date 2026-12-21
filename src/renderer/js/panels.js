@@ -6,7 +6,7 @@
  * 不再使用透明置顶窗口，也不会劫持系统焦点或鼠标。
  */
 (function () {
-  const api = window.mpcq;
+  const api = window.mpvq;
   const trackMenu = document.getElementById('track-menu');
   const plPanel = document.getElementById('playlist-panel');
   const plItems = document.getElementById('playlist-items');
@@ -313,7 +313,7 @@
     }
   }, true);
 
-  window.__mpcqPanels = { hideAll, show, updatePlaylist, renderPlaylist, renderShortcuts, renderMediaInfo };
+  window.__mpvqPanels = { hideAll, show, updatePlaylist, renderPlaylist, renderShortcuts, renderMediaInfo };
 })();
 
 function escapeHtml(str) {

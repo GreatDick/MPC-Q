@@ -18,7 +18,7 @@ const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9266;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-verify-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-verify-'));
 const APPDATA = path.join(TMP, 'appdata');
 fs.mkdirSync(APPDATA, { recursive: true });
 const ORIG = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/';
@@ -117,19 +117,19 @@ async function waitFor(ev, expr, timeout = 8000) {
   const cm = await connect(main.webSocketDebuggerUrl);
   const ev = makeEv(cm);
   await ev(`window.__errs=[]; window.addEventListener('error',e=>window.__errs.push(String(e.message))); window.addEventListener('unhandledrejection',e=>window.__errs.push('rej:'+String(e.reason))); true`);
-  await waitFor(ev, `!!window.__mpcq && !!window.__mpcq.player`);
+  await waitFor(ev, `!!window.__mpvq && !!window.__mpvq.player`);
   await sleep(1800); // 等 mpv ready
 
   // ---------- 1. 设置/配置 ----------
-  const inputConf = await ev(`window.mpcq.getInputConf()`);
+  const inputConf = await ev(`window.mpvq.getInputConf()`);
   check('input.conf 不再包含 q quit 且包含 l ab-loop', !/^\s*q\s+quit\s*$/m.test(inputConf) && /l\s+ab-loop/.test(inputConf));
 
   // ---------- 2. 打开文件只加载一次 ----------
-  await ev(`window.__loads=[]; window.__ends=[]; window.mpcq.onMpvEvent((t,d)=>{ if(t==='file-loaded') window.__loads.push(d && d.path); if(t==='file-ended') window.__ends.push(d && d.reason); }); true`);
-  await ev(`window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+  await ev(`window.__loads=[]; window.__ends=[]; window.mpvq.onMpvEvent((t,d)=>{ if(t==='file-loaded') window.__loads.push(d && d.path); if(t==='file-ended') window.__ends.push(d && d.reason); }); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
   const loaded = await waitFor(ev, `(window.__loads || []).length > 0`, 8000);
   await sleep(1500);
-  const loadInfo = await ev(`JSON.stringify({loads: window.__loads, ends: window.__ends, path: window.__mpcq.player.state['media-title'], dur: window.__mpcq.player.state.duration, pause: window.__mpcq.player.state.pause})`);
+  const loadInfo = await ev(`JSON.stringify({loads: window.__loads, ends: window.__ends, path: window.__mpvq.player.state['media-title'], dur: window.__mpvq.player.state.duration, pause: window.__mpvq.player.state.pause})`);
   const li = JSON.parse(loadInfo);
   check('打开文件只加载一次（无重复 file-loaded）', loaded && li.loads.length === 1, loadInfo);
 
@@ -140,59 +140,59 @@ async function waitFor(ev, expr, timeout = 8000) {
   const bufPct = parseFloat(JSON.parse(st1).buffered) || 0;
   check('缓冲进度条有宽度', bufPct > 0, JSON.parse(st1).buffered);
   await sleep(300);
-  const dbg1 = await ev(`window.mpcq.debugLayout()`);
+  const dbg1 = await ev(`window.mpvq.debugLayout()`);
   check('播放视频时原生视频窗口可见', dbg1 && dbg1.videoVisible === true, JSON.stringify({ v: dbg1 && dbg1.videoVisible }));
   const norm = p => String(p || '').replace(/\\/g, '/').toLowerCase();
   check('最近播放已记录', Array.isArray(dbg1.recentFiles) && dbg1.recentFiles.some(p => norm(p) === norm(MEDIA)), JSON.stringify(dbg1.recentFiles.slice(0, 3)));
 
   // ---------- 4. 保存设置不重置当前音量 ----------
-  await ev(`window.mpcq.mpv('set_property', ['volume', 123])`);
+  await ev(`window.mpvq.mpv('set_property', ['volume', 123])`);
   await sleep(300);
-  await ev(`window.mpcq.setSettings({ interface: { showStatusBar: false } })`);
+  await ev(`window.mpvq.setSettings({ interface: { showStatusBar: false } })`);
   await sleep(500);
-  const volAfter = await ev(`window.mpcq.getProps(['volume']).then(p => p.volume)`);
+  const volAfter = await ev(`window.mpvq.getProps(['volume']).then(p => p.volume)`);
   const barHidden = await ev(`document.getElementById('statusbar').style.display === 'none'`);
   check('保存其它设置不会重置当前音量', volAfter === 123, 'volume=' + volAfter);
   check('状态栏开关即时生效', barHidden === true);
-  await ev(`window.mpcq.setSettings({ interface: { showStatusBar: true } })`);
+  await ev(`window.mpvq.setSettings({ interface: { showStatusBar: true } })`);
 
   // ---------- 5. 窗口置顶 ----------
-  await ev(`window.mpcq.setSettings({ interface: { alwaysOnTop: true } })`);
+  await ev(`window.mpvq.setSettings({ interface: { alwaysOnTop: true } })`);
   await sleep(400);
-  const onTop1 = await ev(`window.mpcq.debugLayout().then(d => d.mainAlwaysOnTop)`);
+  const onTop1 = await ev(`window.mpvq.debugLayout().then(d => d.mainAlwaysOnTop)`);
   check('窗口置顶开启生效', onTop1 === true, String(onTop1));
-  const menuSpec = await ev(`JSON.stringify(window.__mpcq.contextMenu.build())`);
+  const menuSpec = await ev(`JSON.stringify(window.__mpvq.contextMenu.build())`);
   const spec = JSON.parse(menuSpec);
   const flat = arr => arr.flatMap(x => x.type === 'submenu' ? [x, ...flat(x.items || [])] : [x]);
   const allItems = flat(spec);
   const topItem = allItems.find(x => x.id === 'always-on-top');
   check('右键菜单窗口置顶为勾选状态', !!topItem && topItem.checked === true);
-  await ev(`window.__mpcq.contextMenu.run('always-on-top')`);
+  await ev(`window.__mpvq.contextMenu.run('always-on-top')`);
   await sleep(500);
-  const onTop2 = await ev(`window.mpcq.debugLayout().then(d => d.mainAlwaysOnTop)`);
+  const onTop2 = await ev(`window.mpvq.debugLayout().then(d => d.mainAlwaysOnTop)`);
   check('右键菜单切换窗口置顶关闭生效', onTop2 === false, String(onTop2));
 
   // ---------- 6. A-B 循环 ----------
-  await ev(`window.__mpcq.contextMenu.run('ab-loop')`);
+  await ev(`window.__mpvq.contextMenu.run('ab-loop')`);
   await sleep(400);
-  const ab1 = await ev(`window.mpcq.getProps(['ab-loop-a','ab-loop-b']).then(p => JSON.stringify(p))`);
+  const ab1 = await ev(`window.mpvq.getProps(['ab-loop-a','ab-loop-b']).then(p => JSON.stringify(p))`);
   const ab1o = JSON.parse(ab1);
   check('A-B 循环第一次调用设置 A 点', typeof ab1o['ab-loop-a'] === 'number' && ab1o['ab-loop-b'] === 'no', ab1);
   const markerA = await ev(`!document.getElementById('ab-marker-a').classList.contains('hidden')`);
   check('进度条显示 A 点标记', markerA === true);
-  const specAb = JSON.parse(await ev(`JSON.stringify(window.__mpcq.contextMenu.build())`));
+  const specAb = JSON.parse(await ev(`JSON.stringify(window.__mpvq.contextMenu.build())`));
   const abItem = flat(specAb).find(x => x.id === 'ab-loop');
   check('菜单文案随状态变为“设为 B 点”', !!abItem && /B 点/.test(abItem.label), abItem && abItem.label);
   await sleep(1200);
-  await ev(`window.__mpcq.contextMenu.run('ab-loop')`);
+  await ev(`window.__mpvq.contextMenu.run('ab-loop')`);
   await sleep(400);
-  const ab2o = JSON.parse(await ev(`window.mpcq.getProps(['ab-loop-a','ab-loop-b']).then(p => JSON.stringify(p))`));
+  const ab2o = JSON.parse(await ev(`window.mpvq.getProps(['ab-loop-a','ab-loop-b']).then(p => JSON.stringify(p))`));
   check('A-B 循环第二次调用设置 B 点', typeof ab2o['ab-loop-b'] === 'number', JSON.stringify(ab2o));
   const markerB = await ev(`!document.getElementById('ab-marker-b').classList.contains('hidden')`);
   check('进度条显示 B 点标记', markerB === true);
-  await ev(`window.__mpcq.contextMenu.run('ab-clear')`);
+  await ev(`window.__mpvq.contextMenu.run('ab-clear')`);
   await sleep(400);
-  const ab3o = JSON.parse(await ev(`window.mpcq.getProps(['ab-loop-a','ab-loop-b']).then(p => JSON.stringify(p))`));
+  const ab3o = JSON.parse(await ev(`window.mpvq.getProps(['ab-loop-a','ab-loop-b']).then(p => JSON.stringify(p))`));
   check('清除 A-B 循环生效', ab3o['ab-loop-a'] === 'no' && ab3o['ab-loop-b'] === 'no' && await ev(`document.getElementById('ab-marker-a').classList.contains('hidden')`), JSON.stringify(ab3o));
 
   // ---------- 7. 菜单：章节 / 最近播放 ----------
@@ -200,58 +200,58 @@ async function waitFor(ev, expr, timeout = 8000) {
   check('右键菜单包含章节子菜单', !!chapSub && Array.isArray(chapSub.items), chapSub && JSON.stringify(chapSub.items).slice(0, 80));
   const recentSub = allItems.find(x => x.label === '最近播放');
   check('右键菜单包含最近播放子菜单且列出当前视频', !!recentSub && recentSub.items.some(it => /ffmpeg-test\.mp4/.test(it.label)), recentSub && JSON.stringify(recentSub.items.slice(0, 2)));
-  const aspectOk = await ev(`window.mpcq.mpv('set_property',['video-aspect-override',1.333333]).then(()=>new Promise(r=>setTimeout(()=>r(true),250))).then(()=>JSON.stringify(window.__mpcq.contextMenu.build()))`);
+  const aspectOk = await ev(`window.mpvq.mpv('set_property',['video-aspect-override',1.333333]).then(()=>new Promise(r=>setTimeout(()=>r(true),250))).then(()=>JSON.stringify(window.__mpvq.contextMenu.build()))`);
   const aspItems = flat(JSON.parse(aspectOk)).filter(x => /^aspect:/.test(x.id || ''));
   check('画面比例 4:3 浮点比较正确勾选', aspItems.some(x => x.id === 'aspect:1.333333' && x.checked === true), JSON.stringify(aspItems.map(x => [x.id, x.checked])));
-  await ev(`window.mpcq.mpv('set_property',['video-aspect-override','no'])`);
+  await ev(`window.mpvq.mpv('set_property',['video-aspect-override','no'])`);
 
   // ---------- 8. 拖入字幕 ----------
-  await ev(`window.mpcq.openFiles([${JSON.stringify(SRT)}], false); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(SRT)}], false); true`);
   await sleep(1200);
-  const subTracks = await ev(`window.mpcq.getProps(['track-list']).then(p => JSON.stringify(p['track-list'].filter(t => t.type === 'sub')))`);
+  const subTracks = await ev(`window.mpvq.getProps(['track-list']).then(p => JSON.stringify(p['track-list'].filter(t => t.type === 'sub')))`);
   check('拖入 .srt 加载为外挂字幕', /test\.srt|你好，字幕|外挂|srt/i.test(subTracks), subTracks.slice(0, 200));
 
   // ---------- 9. 加载 XML 弹幕 ----------
-  await ev(`window.mpcq.loadDanmaku(${JSON.stringify(XML)})`);
+  await ev(`window.mpvq.loadDanmaku(${JSON.stringify(XML)})`);
   await sleep(1800);
-  const dm = await ev(`window.mpcq.getProps(['track-list','secondary-sid']).then(p => JSON.stringify({subs: p['track-list'].filter(t => t.type === 'sub').map(t => t.title), sec: p['secondary-sid']}))`);
+  const dm = await ev(`window.mpvq.getProps(['track-list','secondary-sid']).then(p => JSON.stringify({subs: p['track-list'].filter(t => t.type === 'sub').map(t => t.title), sec: p['secondary-sid']}))`);
   const dmo = JSON.parse(dm);
   check('XML 弹幕加载为副字幕并自动开启', dmo.subs.some(t => /弹幕|danmaku|xml/i.test(t || '')) && dmo.sec !== 'no' && dmo.sec !== undefined, dm.slice(0, 240));
 
   // ---------- 10. 无效媒体提示 ----------
-  await ev(`window.mpcq.openFiles([${JSON.stringify(BAD)}], false); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(BAD)}], false); true`);
   await sleep(1800);
-  const afterBad = await ev(`JSON.stringify({state: window.__mpcq.player.state['core-idle'], loaded: window.__mpcq.player.mediaLoaded, title: document.getElementById('media-title').textContent})`);
+  const afterBad = await ev(`JSON.stringify({state: window.__mpvq.player.state['core-idle'], loaded: window.__mpvq.player.mediaLoaded, title: document.getElementById('media-title').textContent})`);
   const abo = JSON.parse(afterBad);
   check('打开无效媒体后回到待机而非“已播完”', abo.loaded === false, afterBad);
 
   // ---------- 11. 纯音频视图 ----------
   // 无声卡环境（CI/云主机）mpv 会报 audio output initialization failed；仅测试期间使用 null 音频输出。
-  await ev(`window.mpcq.mpv('set_property', ['ao', 'null']); true`);
-  await ev(`window.mpcq.openFiles([${JSON.stringify(WAV)}], false); true`);
+  await ev(`window.mpvq.mpv('set_property', ['ao', 'null']); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(WAV)}], false); true`);
   await sleep(2000);
-  const aud = await ev(`JSON.stringify({audioOnly: window.__mpcq.player.audioOnly, viewHidden: document.getElementById('audio-view').classList.contains('hidden'), audioMode: document.getElementById('video-area').classList.contains('audio-mode'), res: document.getElementById('status-resolution').textContent, nativeVisible: null})`);
+  const aud = await ev(`JSON.stringify({audioOnly: window.__mpvq.player.audioOnly, viewHidden: document.getElementById('audio-view').classList.contains('hidden'), audioMode: document.getElementById('video-area').classList.contains('audio-mode'), res: document.getElementById('status-resolution').textContent, nativeVisible: null})`);
   const audo = JSON.parse(aud);
-  const dbgA = await ev(`window.mpcq.debugLayout()`);
+  const dbgA = await ev(`window.mpvq.debugLayout()`);
   check('纯音频：显示音频视图且隐藏原生黑窗', audo.audioOnly === true && audo.viewHidden === false && audo.audioMode === true && dbgA.videoVisible === false, aud + ' native=' + dbgA.videoVisible);
   check('纯音频状态栏显示“音频”', audo.res === '音频', audo.res);
-  await ev(`window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
   await sleep(1500);
-  const backVideo = await ev(`JSON.stringify({audioOnly: window.__mpcq.player.audioOnly, viewHidden: document.getElementById('audio-view').classList.contains('hidden')})`);
-  const dbgV = await ev(`window.mpcq.debugLayout()`);
+  const backVideo = await ev(`JSON.stringify({audioOnly: window.__mpvq.player.audioOnly, viewHidden: document.getElementById('audio-view').classList.contains('hidden')})`);
+  const dbgV = await ev(`window.mpvq.debugLayout()`);
   check('从纯音频切回视频：恢复视频窗口', JSON.parse(backVideo).audioOnly === false && JSON.parse(backVideo).viewHidden === true && dbgV.videoVisible === true, backVideo + ' native=' + dbgV.videoVisible);
-  await ev(`window.mpcq.mpv('set_property', ['ao', 'auto']); true`);
+  await ev(`window.mpvq.mpv('set_property', ['ao', 'auto']); true`);
 
   // ---------- 12. 播放列表面板开关状态 / 拖放提示 / 排序 ----------
   await ev(`document.getElementById('btn-playlist').click(); true`);
   await sleep(400);
   const plOpen1 = await ev(`!document.getElementById('playlist-panel').classList.contains('hidden') && document.body.classList.contains('side-panel-open')`);
   check('点击播放列表按钮打开面板', plOpen1 === true);
-  await ev(`window.mpcq.overlayShow('drop-hint'); true`);
+  await ev(`window.mpvq.overlayShow('drop-hint'); true`);
   await sleep(300);
   const plStill = await ev(`!document.getElementById('playlist-panel').classList.contains('hidden') && document.getElementById('drop-hint').classList.contains('show')`);
   check('拖放提示显示时不关闭播放列表面板', plStill === true);
-  await ev(`window.mpcq.overlayShow('drop-hint-hide'); true`);
+  await ev(`window.mpvq.overlayShow('drop-hint-hide'); true`);
   await sleep(200);
   await ev(`document.getElementById('btn-playlist-close').click(); true`);
   await sleep(300);
@@ -260,11 +260,11 @@ async function waitFor(ev, expr, timeout = 8000) {
   const plOpen2 = await ev(`!document.getElementById('playlist-panel').classList.contains('hidden')`);
   check('面板用 ✕ 关闭后，再点一次按钮即可重新打开', plOpen2 === true);
   // 列表两项并移动
-  await ev(`window.mpcq.openFiles([${JSON.stringify(MEDIA)}, ${JSON.stringify(MEDIA2)}], false); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(MEDIA)}, ${JSON.stringify(MEDIA2)}], false); true`);
   await sleep(2200);
-  const plNames = async () => ev(`window.mpcq.mpv('get_property', ['playlist']).then(pl => JSON.stringify((pl || []).map(x => (x.filename || '').split(/[\\\\/]/).pop())))`);
+  const plNames = async () => ev(`window.mpvq.mpv('get_property', ['playlist']).then(pl => JSON.stringify((pl || []).map(x => (x.filename || '').split(/[\\\\/]/).pop())))`);
   const beforeMove = JSON.parse(await plNames());
-  await ev(`window.mpcq.overlayAction('playlist-move', { from: 1, to: 0 }); true`);
+  await ev(`window.mpvq.overlayAction('playlist-move', { from: 1, to: 0 }); true`);
   await sleep(900);
   const afterMove = JSON.parse(await plNames());
   check('播放列表上移/下移（playlist-move）生效', beforeMove.length === 2 && afterMove[0] === beforeMove[1] && afterMove[1] === beforeMove[0], JSON.stringify({ beforeMove, afterMove }));
@@ -273,29 +273,29 @@ async function waitFor(ev, expr, timeout = 8000) {
   await ev(`document.getElementById('btn-playlist-close').click(); true`);
 
   // ---------- 13. 主题色即时同步 ----------
-  await ev(`window.mpcq.setSettings({ interface: { accent: '#22CC88' } })`);
+  await ev(`window.mpvq.setSettings({ interface: { accent: '#22CC88' } })`);
   await sleep(400);
   const accent = await ev(`JSON.stringify({a: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), s: getComputedStyle(document.documentElement).getPropertyValue('--accent-soft').trim()})`);
   check('修改强调色后主窗口即时生效', /#22CC88/i.test(JSON.parse(accent).a) && /34,\s*204,\s*136/.test(JSON.parse(accent).s), accent);
-  await ev(`window.mpcq.setSettings({ interface: { accent: '#7C6CFF' } })`);
+  await ev(`window.mpvq.setSettings({ interface: { accent: '#7C6CFF' } })`);
 
   // ---------- 14. 英文界面动态状态翻译 ----------
   // 先重新打开短视频并立即切换语言，确保断言时处于“播放中”而非“已播完”。
-  await ev(`window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
   await sleep(700);
-  await ev(`window.mpcq.previewLanguage('en-US'); true`);
+  await ev(`window.mpvq.previewLanguage('en-US'); true`);
   await sleep(600);
   const enState = await ev(`JSON.stringify({st: document.getElementById('status-state').textContent, raw: document.getElementById('status-state').dataset.raw})`);
   check('英文界面下动态状态文本被翻译（Playing）', /Playing/i.test(JSON.parse(enState).st), enState);
-  await ev(`window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
+  await ev(`window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false); true`);
   await sleep(700);
-  await ev(`window.mpcq.previewLanguage('zh-CN'); true`);
+  await ev(`window.mpvq.previewLanguage('zh-CN'); true`);
   await sleep(600);
   const zhState = await ev(`document.getElementById('status-state').textContent`);
   check('切回中文后状态文本恢复', zhState === '播放中', zhState);
 
   // ---------- 15. 设置窗口 ----------
-  await ev(`window.mpcq.settingsOpen('about'); true`);
+  await ev(`window.mpvq.settingsOpen('about'); true`);
   let setT = null;
   for (let i = 0; i < 40; i++) {
     const ts = await targets();
@@ -306,7 +306,7 @@ async function waitFor(ev, expr, timeout = 8000) {
   if (setT) {
     const cs = await connect(setT.webSocketDebuggerUrl);
     const sev = makeEv(cs);
-    await waitFor(sev, `!!window.__mpcqSettings && document.getElementById('settings-title').textContent.length > 0`, 6000);
+    await waitFor(sev, `!!window.__mpvqSettings && document.getElementById('settings-title').textContent.length > 0`, 6000);
     await sleep(500);
     const aboutTitle = await sev(`document.getElementById('settings-title').textContent`);
     const hasUpdate = await sev(`!!document.getElementById('update-card')`);
@@ -334,7 +334,7 @@ async function waitFor(ev, expr, timeout = 8000) {
     await sleep(700);
     await sev(`document.getElementById('btn-settings-save').click(); true`);
     await sleep(1000);
-    const mpvConf = await ev(`window.mpcq.getMpvConf()`);
+    const mpvConf = await ev(`window.mpvq.getMpvConf()`);
     check('高级页编辑在切换页面后保存仍会落盘', /# verify-draft-marker/.test(mpvConf), 'len=' + mpvConf.length);
     // 保存后设置窗口应已关闭
     const ts2 = await targets();

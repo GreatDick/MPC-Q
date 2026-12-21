@@ -2,10 +2,10 @@
 /**
  * 浮层窗口：所有会盖在视频上的 UI 都在独立的透明置顶窗口里渲染。
  * 这样 mpv 原生视频窗口始终可见，浮层也不会被它遮挡。
- * 浮层中的操作通过 mpcq.overlayAction 回传给主窗口执行。
+ * 浮层中的操作通过 mpvq.overlayAction 回传给主窗口执行。
  */
 (function () {
-  const api = window.mpcq;
+  const api = window.mpvq;
   const settings = new SettingsPanel(api, { showToast: text => api.overlayAction('toast', text) });
   const trackMenu = document.getElementById('track-menu');
   const plPanel = document.getElementById('playlist-panel');
@@ -126,7 +126,7 @@
   });
 
   hideAll();
-  window.__mpcqOverlay = { settings };
+  window.__mpvqOverlay = { settings };
 })();
 
 function escapeHtml(str) {

@@ -4,7 +4,7 @@
  * 模板直接写入中文原文，由 i18n.applyNow 统一翻译并记录原文，语言切换后重新渲染即可保持一致。
  */
 (function () {
-  const api = window.mpcq;
+  const api = window.mpvq;
   if (!api) return;
   const $ = id => document.getElementById(id);
   const tr = s => (window.t ? window.t(s) : s);
@@ -575,7 +575,7 @@
   });
 
   // ---------- 启动 ----------
-  window.__mpcqNas = {
+  window.__mpvqNas = {
     state, loadConnections, render, selectConnection, openAddForm, openEditForm, playEntry, playFolder
   };
 

@@ -70,10 +70,10 @@ const DragAcceptFiles = shell32.func('void __stdcall DragAcceptFiles(HWND hWnd, 
 const DragQueryFileW = shell32.func('uint32 __stdcall DragQueryFileW(HWND hDrop, uint32 iFile, char16_t *lpszFile, uint32 cch)');
 const DragFinish = shell32.func('void __stdcall DragFinish(HWND hDrop)');
 
-const WndProc = koffi.proto('__stdcall', 'MPC-QWndProc', 'intptr_t', ['HWND', 'uint32', 'void *', 'void *']);
-const EnumProc = koffi.proto('__stdcall', 'MPC-QEnumProc', 'bool', ['HWND', 'void *']);
-const MouseProc = koffi.proto('__stdcall', 'MPC-QMouseProc', 'intptr_t', ['int', 'uintptr_t', 'void *']);
-const KeyboardProc = koffi.proto('__stdcall', 'MPC-QKeyboardProc', 'intptr_t', ['int', 'uintptr_t', 'void *']);
+const WndProc = koffi.proto('__stdcall', 'MPV-QWndProc', 'intptr_t', ['HWND', 'uint32', 'void *', 'void *']);
+const EnumProc = koffi.proto('__stdcall', 'MPV-QEnumProc', 'bool', ['HWND', 'void *']);
+const MouseProc = koffi.proto('__stdcall', 'MPV-QMouseProc', 'intptr_t', ['int', 'uintptr_t', 'void *']);
+const KeyboardProc = koffi.proto('__stdcall', 'MPV-QKeyboardProc', 'intptr_t', ['int', 'uintptr_t', 'void *']);
 const MOUSEHOOKSTRUCT = koffi.struct('MOUSEHOOKSTRUCT', {
   pt: POINT, hwnd: HWND, wHitTestCode: 'uint32', dwExtraInfo: 'uintptr_t'
 });
@@ -119,10 +119,11 @@ const WM_KEYDOWN = 0x0100;
 const WM_SYSKEYDOWN = 0x0104;
 
 function handleToBigInt(buffer) {
+  if (buffer == null) return 0n;
   if (Buffer.isBuffer(buffer)) {
     return process.arch === 'x64' ? buffer.readBigUInt64LE(0) : BigInt(buffer.readUInt32LE(0));
   }
-  return BigInt(buffer);
+  try { return BigInt(buffer); } catch (e) { return 0n; }
 }
 
 /** 判断候选窗口是否为父窗口本身或其子窗口。 */
@@ -256,7 +257,10 @@ class VideoContainer {
         this.pendingLeftPos = null;
       }
       this.leftDown = left;
-    } catch (e) { /* 轮询失败不应影响播放 */ }
+    } catch (e) {
+      // 轮询失败不应影响播放；保留最近错误便于端到端诊断。
+      this.stats.lastError = String((e && e.stack) || e || '');
+    }
   }
 
   /** 返回传给 mpv --wid 的十进制字符串。 */
@@ -284,7 +288,7 @@ class VideoContainer {
    * 绝不对 mpv 的子窗口做跨进程 subclass：mpv 窗口属于另一个进程，
    * SetWindowLongPtrW 替换它的 WndProc 会破坏 mpv 自身的输入处理（右键等），
    * 而且 CallWindowProcW 调用的是 mpv 进程地址，在 Electron 进程里无效。
-   * 右键改由 mpv 的 mpcq_bridge.lua 通过 IPC 属性通知；拖放走 HTML DragEvent。
+   * 右键改由 mpv 的 mpvq_bridge.lua 通过 IPC 属性通知；拖放走 HTML DragEvent。
    */
   attachChildren() {
     if (!this.hwnd) return;
@@ -362,7 +366,7 @@ class VideoContainer {
     }
 
     // 不拦截左键、不夺取焦点、不吞掉任何系统消息。
-    // 视频区右键由 mpv 的 mpcq_bridge.lua 通过 user-data/mpcq/ctxmenu 属性通知主进程。
+    // 视频区右键由 mpv 的 mpvq_bridge.lua 通过 user-data/mpvq/ctxmenu 属性通知主进程。
 
 
     if (msg === WM_PARENTNOTIFY && hwnd === this.hwnd) {

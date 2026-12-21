@@ -14,7 +14,7 @@ const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9298;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-hwdec-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-hwdec-test-'));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail) {
@@ -40,7 +40,7 @@ async function cdp(ws, method, params) {
 }
 const ev = (ws, expr) => cdp(ws, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
 const props = async (ws, names) => {
-  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`)); }
+  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`)); }
   catch (e) { return {}; }
 };
 async function waitFor(fn, timeout = 9000, step = 250) {
@@ -50,7 +50,7 @@ async function waitFor(fn, timeout = 9000, step = 250) {
   return last;
 }
 async function launch(appdata) {
-  const env = { ...process.env, APPDATA: appdata, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1' };
+  const env = { ...process.env, APPDATA: appdata, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const child = spawn(path.join(ROOT, 'node_modules/electron/dist/electron.exe'),
     ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -70,7 +70,7 @@ async function launch(appdata) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   for (let i = 0; i < 60; i++) {
-    if (await ev(ws, `!!(window.__mpcq && window.__mpcq.player && window.__mpcq.contextMenu && window.mpcq)`)) break;
+    if (await ev(ws, `!!(window.__mpvq && window.__mpvq.player && window.__mpvq.contextMenu && window.mpvq)`)) break;
     await sleep(250);
   }
   await sleep(500);
@@ -78,19 +78,19 @@ async function launch(appdata) {
 }
 async function closeApp(app) {
   if (!app || !app.child || app.child.exitCode !== null) return;
-  try { await ev(app.ws, `window.mpcq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
+  try { await ev(app.ws, `window.mpvq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
   await new Promise(r => {
     app.child.once('exit', r);
     setTimeout(() => { try { app.child.kill(); } catch (e) {} r(); }, 8000);
   });
 }
 const apply = async (ws, patch) => {
-  const r = await ev(ws, `(async()=>{try{await window.mpcq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
+  const r = await ev(ws, `(async()=>{try{await window.mpvq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
   await sleep(250);
   return r;
 };
 const buildHwMenu = async ws => JSON.parse(await ev(ws, `(()=>{
-  const built = window.__mpcq.contextMenu.build({x:0,y:0});
+  const built = window.__mpvq.contextMenu.build({x:0,y:0});
   const top = Array.isArray(built) ? built : ((built && built.items) || []);
   const find = arr => {
     for (const i of (arr || [])) {
@@ -102,7 +102,7 @@ const buildHwMenu = async ws => JSON.parse(await ev(ws, `(()=>{
     return null;
   };
   const it = find(top);
-  return JSON.stringify({ found: !!it, labels: top.map(x => x && x.label), items: it ? it.items : [], setting: window.__mpcq.player.state.hwdecSetting, actual: window.__mpcq.player.state['hwdec-current'] });
+  return JSON.stringify({ found: !!it, labels: top.map(x => x && x.label), items: it ? it.items : [], setting: window.__mpvq.player.state.hwdecSetting, actual: window.__mpvq.player.state['hwdec-current'] });
 })()`));
 const radioState = menu => {
   const out = {};
@@ -111,7 +111,7 @@ const radioState = menu => {
   }
   return out;
 };
-const settingsFile = appdata => path.join(appdata, 'MPC-Q', 'settings.json');
+const settingsFile = appdata => path.join(appdata, 'MPV-Q', 'settings.json');
 
 (async () => {
   let app = null;
@@ -126,7 +126,7 @@ const settingsFile = appdata => path.join(appdata, 'MPC-Q', 'settings.json');
       playback: { autoplayNext: false, keepOpen: true, rememberPos: false },
       video: { hwdec: 'auto' }
     });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
     const loaded = await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos', 'hwdec-current', 'vo-configured']);
       return p.path && typeof p['time-pos'] === 'number' && p['time-pos'] > 0.5 && p['vo-configured'] ? p : null;
@@ -145,7 +145,7 @@ const settingsFile = appdata => path.join(appdata, 'MPC-Q', 'settings.json');
       'auto-copy' in r1 && 'nvdec-copy' in r1 && 'cuda' in r1,
       JSON.stringify({ actualRow, optionCount: Object.keys(r1).length }));
 
-    await ev(ws, `(async()=>{await window.__mpcq.contextMenu.run('hwdec:d3d11va'); return true})()`);
+    await ev(ws, `(async()=>{await window.__mpvq.contextMenu.run('hwdec:d3d11va'); return true})()`);
     const disk1 = JSON.parse(fs.readFileSync(settingsFile(APPDATA), 'utf8'));
     const p1 = await props(ws, ['hwdec', 'hwdec-current']);
     const m2 = await buildHwMenu(ws);
@@ -159,12 +159,12 @@ const settingsFile = appdata => path.join(appdata, 'MPC-Q', 'settings.json');
       JSON.stringify({ disk: disk1.video.hwdec, setting: m2.setting, radios: r2, mpv: p1b, before: p1 }));
 
     const afterToggle = await props(ws, ['path', 'vo-configured', 'pause']);
-    const dbgToggle = JSON.parse(await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify({ videoVisible: x.videoVisible, currentFile: x.currentFile }))`));
+    const dbgToggle = JSON.parse(await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify({ videoVisible: x.videoVisible, currentFile: x.currentFile }))`));
     check('通过右键菜单切换硬件解码后视频窗口仍可见且有画面输出',
       !!afterToggle.path && afterToggle['vo-configured'] === true && dbgToggle.videoVisible === true,
       JSON.stringify({ afterToggle, dbgToggle }));
 
-    await ev(ws, `(async()=>{await window.__mpcq.contextMenu.run('hwdec:auto-safe'); return true})()`);
+    await ev(ws, `(async()=>{await window.__mpvq.contextMenu.run('hwdec:auto-safe'); return true})()`);
     await sleep(300);
     const disk2 = JSON.parse(fs.readFileSync(settingsFile(APPDATA), 'utf8'));
     const m3 = await buildHwMenu(ws);
@@ -180,7 +180,7 @@ const settingsFile = appdata => path.join(appdata, 'MPC-Q', 'settings.json');
     app = await launch(APPDATA);
     ws = app.ws;
     await waitFor(async () => {
-      const st = await ev(ws, `window.__mpcq.player.state.hwdecSetting`);
+      const st = await ev(ws, `window.__mpvq.player.state.hwdecSetting`);
       return st === 'auto-safe';
     }, 4000);
     const m4 = await buildHwMenu(ws);

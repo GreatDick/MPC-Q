@@ -15,7 +15,7 @@ const ROOT = path.join(__dirname, '..');
 const PORT = 9297;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
 const BUNDLED_MPV = path.join(ROOT, 'vendor', 'mpv', 'x64', 'mpv.exe');
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-corepath-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-corepath-'));
 const CUSTOM_DIR = path.join(TMP, 'custom-mpv');
 fs.mkdirSync(CUSTOM_DIR, { recursive: true });
 for (const name of ['mpv.exe', 'vulkan-1.dll']) {
@@ -50,7 +50,7 @@ async function cdp(ws, method, params) {
 }
 const ev = (ws, expr) => cdp(ws, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
 const props = async (ws, names) => {
-  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`)); }
+  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`)); }
   catch (e) { return {}; }
 };
 async function waitFor(fn, timeout = 9000, step = 250) {
@@ -74,7 +74,7 @@ async function connectTarget(match) {
   return ws;
 }
 async function launch(appdata) {
-  const env = { ...process.env, APPDATA: appdata, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1' };
+  const env = { ...process.env, APPDATA: appdata, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1' };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const child = spawn(path.join(ROOT, 'node_modules/electron/dist/electron.exe'),
     ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -84,7 +84,7 @@ async function launch(appdata) {
   child.stderr.on('data', d => logs += d);
   const ws = await connectTarget(t => t.url.includes('index.html'));
   for (let i = 0; i < 60; i++) {
-    if (await ev(ws, `!!(window.__mpcq && window.__mpcq.player && window.mpcq)`)) break;
+    if (await ev(ws, `!!(window.__mpvq && window.__mpvq.player && window.mpvq)`)) break;
     await sleep(250);
   }
   await sleep(500);
@@ -92,18 +92,18 @@ async function launch(appdata) {
 }
 async function closeApp(app) {
   if (!app || !app.child || app.child.exitCode !== null) return;
-  try { await ev(app.ws, `window.mpcq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
+  try { await ev(app.ws, `window.mpvq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
   await new Promise(r => {
     app.child.once('exit', r);
     setTimeout(() => { try { app.child.kill(); } catch (e) {} r(); }, 8000);
   });
 }
 const apply = async (ws, patch) => {
-  const r = await ev(ws, `(async()=>{try{await window.mpcq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
+  const r = await ev(ws, `(async()=>{try{await window.mpvq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
   await sleep(300);
   return r;
 };
-const status = async ws => JSON.parse(await ev(ws, `window.mpcq.renderStatus().then(s=>JSON.stringify(s))`));
+const status = async ws => JSON.parse(await ev(ws, `window.mpvq.renderStatus().then(s=>JSON.stringify(s))`));
 
 (async () => {
   let app = null;
@@ -119,7 +119,7 @@ const status = async ws => JSON.parse(await ev(ws, `window.mpcq.renderStatus().t
       playback: { autoplayNext: false, keepOpen: true, loopMode: 'off', rememberPos: false },
       external: { corePath: '', vo: '', gpuApi: 'auto', gpuContext: 'auto', videoFilters: '', audioFilters: '', videoDecoder: '', audioDecoder: '' }
     });
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
     const loaded0 = await waitFor(async () => {
       const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
       return normPath(p.path) === normPath(MEDIA) && typeof p['time-pos'] === 'number' && p['time-pos'] > 0.6 && p['vo-configured'] ? p : null;
@@ -131,17 +131,17 @@ const status = async ws => JSON.parse(await ev(ws, `window.mpcq.renderStatus().t
       JSON.stringify({ loaded0, core: st0.core }));
 
     // 打开设置 → 扩展页
-    await ev(ws, `window.mpcq.settingsOpen('external').then(()=>true)`);
+    await ev(ws, `window.mpvq.settingsOpen('external').then(()=>true)`);
     sws = await connectTarget(t => t.url.includes('settings.html'));
     for (let i = 0; i < 50; i++) {
-      if (await ev(sws, `!!window.__mpcqSettings && !!document.querySelector('[data-key="external.corePath"]')`)) break;
+      if (await ev(sws, `!!window.__mpvqSettings && !!document.querySelector('[data-key="external.corePath"]')`)) break;
       await sleep(250);
     }
     const ui = JSON.parse(await ev(sws, `JSON.stringify({
       hasCoreInput: !!document.querySelector('input[data-key="external.corePath"][type="text"]'),
       hasBrowse: !!document.querySelector('.path-browse-btn[data-browse="external.corePath"]'),
       browseCount: document.querySelectorAll('.path-browse-btn').length,
-      chooseFileApi: typeof window.mpcq.chooseFile,
+      chooseFileApi: typeof window.mpvq.chooseFile,
       pageText: document.body.innerText
     })`));
     check('扩展页提供外置 mpv.exe 路径输入框与「选择…」浏览按钮（且仅内核路径可选文件）',
@@ -156,7 +156,7 @@ const status = async ws => JSON.parse(await ev(ws, `window.mpcq.renderStatus().t
     // 非法路径校验
     const bad1 = await apply(ws, { external: { corePath: 'C:/definitely-not-exists/mpv.exe' } });
     const bad2 = await apply(ws, { external: { corePath: process.execPath } });
-    const settingsPath = path.join(APPDATA, 'MPC-Q', 'settings.json');
+    const settingsPath = path.join(APPDATA, 'MPV-Q', 'settings.json');
     const disk = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     check('不存在或非 mpv 的可执行文件被拒绝保存且配置保持为空',
       String(bad1).startsWith('ERR:') && String(bad2).startsWith('ERR:') && (disk.external.corePath || '') === '',

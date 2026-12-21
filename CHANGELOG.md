@@ -1,13 +1,32 @@
 # 更新日志（CHANGELOG）
 
-本文件记录 MPC-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
+本文件记录 MPV-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
+
+## v1.16.0 — 项目更名 MPV-Q（MPC-Q → MPV-Q）
+
+### 更名范围
+
+- 应用显示名、窗口标题、关于面板、右键菜单、设置页文案：`MPC-Q` → `MPV-Q`。
+- 安装包/免安装包/主程序名：`MPV-Q-<版本>-win-x64.zip` / `win-x86.zip`、`MPV-Q.exe`。
+- 包名与构建标识：`mpv-q`、`appId: com.mpvq.player`、`productName: MPV-Q`、更新包/暂存目录/菜单文案同步改名。
+- 内置桥接脚本：`mpcq_bridge.lua` → `mpvq_bridge.lua`，user-data 命名空间与 mpv 管道前缀改为 `mpvq`。
+- WebDAV 最近播放稳定引用：`mpcq-nas://` → `mpvq-nas://`。
+- 自动更新仓库地址：`GreatDick/MPV-Q`（GitHub 仓库同步更名）。
+
+### 兼容与迁移
+
+- **配置目录迁移**：首次启动自动把 `%APPDATA%\MPC-Q`（不存在时再找更早的 `%APPDATA%\Aurora Player`）迁移到 `%APPDATA%\MPV-Q`；同卷优先重命名，失败时递归复制，保留设置、NAS 连接、最近播放、更新历史与 `watch_later` 续播记录。
+- **旧 NAS 引用迁移**：读取设置时自动把 `recentFiles` 与 `resumePositions` 中的 `mpcq-nas://...` 转成 `mpvq-nas://...`，旧的 WebDAV 最近播放和续播点仍可命中。
+- **旧桥接脚本清理**：启动时删除配置目录 `scripts\mpcq_bridge.lua`（与旧 `aurora_bridge.lua`），避免旧脚本与新脚本重复绑定右键/滚轮。
+- **更新兼容**：新版自动更新已指向 `GreatDick/MPV-Q` 和 `MPV-Q-*` 资产名；由于 exe 名从 `MPC-Q.exe` 变为 `MPV-Q.exe`，v1.15.6 及更早版本无法自动跨名称更新，需要手动下载一次 v1.16.0 免安装包覆盖，之后恢复自动更新。
+- **顺带修复**：前台窗口为空时（如锁屏/远程会话断开）Win32 鼠标轮询把空 `HWND` 转成 `BigInt` 会抛异常，导致进程内点击/滚轮检测停摆；现在安全返回 `0n` 并记录轮询错误供诊断。
 
 ## v1.15.6 — Tab 信息面板配色改为启动参数强制覆盖（彻底避免残留旧配置仍全蓝）
 
 ### 修复
 
-- **不再只依赖 `stats.conf` 文件迁移**：v1.15.4 / v1.15.5 依赖精确匹配旧默认文件来升级 `%APPDATA%\MPC-Q\mpv\script-opts\stats.conf`，一旦旧文件被修改/带 BOM/来自其他配置目录或迁移未命中，Tab 信息面板就会继续读取旧的蓝色配色。v1.15.6 起，在启动 mpv 时直接追加：
+- **不再只依赖 `stats.conf` 文件迁移**：v1.15.4 / v1.15.5 依赖精确匹配旧默认文件来升级 `%APPDATA%\MPV-Q\mpv\script-opts\stats.conf`，一旦旧文件被修改/带 BOM/来自其他配置目录或迁移未命中，Tab 信息面板就会继续读取旧的蓝色配色。v1.15.6 起，在启动 mpv 时直接追加：
   - `--osd-border-style=opaque-box`
   - `--script-opts=stats-font_color=8AE0FF,...`（白色粗体标签 + 暖黄色数值 + 浅绿色图表 + 半透明深色底框）
   mpv 命令行 `script-opts` 优先级高于 `stats.conf`，因此无论旧配置是否迁移成功，Tab 面板都会强制使用新配色。
@@ -67,7 +86,7 @@
   - 切换文件（`start-file`）时先撤掉 `amf_frc`，等 `file-loaded` 确认视频轨与硬解方式就绪后再挂载唯一实例，既保留“失败不黑屏”的安全回退，也避免文件切换中途反复拆装造成状态漂移；
   - 增加“未受播放器管理的 `amf_frc`（如手写在 mpv.conf 中）”冲突检测，拒绝在其旁边再叠实例。
 - **修复停止/重新打开后无法记忆上次播放的视频与位置（NAS / SMB / WebDAV）**：此前 `file-loaded` 特意把 SMB UNC 与 WebDAV 代理地址全部排除出「最近播放」，导致 NAS 视频停止或重启后最近列表为空，自然也无法一键重播与续播；WebDAV 每次启动的本机代理端口/令牌都会变化，单靠 mpv `watch_later` 也无法跨重启恢复位置。现在：
-  - SMB UNC 路径写入最近播放；WebDAV 保存 `mpcq-nas://<连接ID>/<相对路径>` 稳定引用（不保存临时端口/随机令牌），重播时自动通过已保存连接重建有效地址，右键「最近播放」显示解码后的文件名；
+  - SMB UNC 路径写入最近播放；WebDAV 保存 `mpvq-nas://<连接ID>/<相对路径>` 稳定引用（不保存临时端口/随机令牌），重播时自动通过已保存连接重建有效地址，右键「最近播放」显示解码后的文件名；
   - 重播最近播放（按钮、右键菜单、空闲双击、空格播放）支持解析 NAS 条目，SMB 会自动恢复 `net use` 凭据会话，WebDAV 会重新生成代理地址并校验文件是否存在；
   - 新增网络存储稳定续播位置记录（`settings.json` 的 `playback.resumePositions`，最多 100 条）：停止、关闭窗口、退出以及播到片尾都会正确保存/清除；重启后重播 NAS 文件即使代理地址变化也能回到上次停止位置；
   - 设置窗口保存不再覆盖/清除主进程维护的 `recentFiles` 与 `resumePositions`。
@@ -75,7 +94,7 @@
 ### 验证
 
 - 新增 `scripts/verify-nas-recent.js`（7/7）：在隔离 APPDATA、真实 Electron + mpv 下用本机 UNC 路径验证 NAS 写入最近播放、停止保留、停止后重播续播、关闭重启后仍记得文件并回到上次位置。
-- 新增 `scripts/verify-nas-webdav.js`（6/6）：内置最小 WebDAV 服务，验证只保存 `mpcq-nas://` 稳定引用、不泄露临时代理地址、停止写稳定续播位置、关闭重启后重建代理地址并恢复进度。
+- 新增 `scripts/verify-nas-webdav.js`（6/6）：内置最小 WebDAV 服务，验证只保存 `mpvq-nas://` 稳定引用、不泄露临时代理地址、停止写稳定续播位置、关闭重启后重建代理地址并恢复进度。
 - `scripts/verify-amd-frc.js` 扩充为 16 项并全部通过：新增“重复加载/切换文件后最多一个 amf_frc 实例”“更改档位后仍只有一个 amf_frc 实例”断言。
 - 回归：`verify-external` 39/39、`verify-settings` 22/22、`verify-hwdec` 6/6、`verify-regressions` 19/19、`verify-ui-polish` 15/15、`verify-recovery` 8/8、`verify-resume` 17/17。
 - 说明：开发机仍无真实 AMD 驱动，重复 `amf_frc` 的“生效中”路径需在 RX 9070 机器上用最新版本确认；测试已断言重复加载/切档位后实际 `vf` 中最多只出现一个 `amf_frc`，成功状态下必须恰好为 1 个。
@@ -85,7 +104,7 @@
 ### 修复
 
 - **改用 mpv 自己的 DXGI 枚举选择 AMD 适配器**：此前通过 PowerShell/WMI 读取 `Win32_VideoController.Name` 再拼 `--d3d11-adapter=<名称>`；WMI 名称常与 DXGI description 不完全一致（如 `AMD Radeon(TM) RX ...` 的显示名差异），或 PowerShell 受编码/策略影响时，混合显卡机器（AMD 核显 + 其他独显）会选错适配器、启动参数无效或被误判为没有 AMD 驱动。现在直接调用 `mpv --d3d11-adapter=help` 读取 mpv 实际能用的 DXGI 适配器（按 vendor `0x1002` 识别 AMD），用与 `--d3d11-adapter` 完全一致的 description；多块 AMD 显卡时优先选 RX / Radeon PRO 独显。
-- **展示 amf_frc 初始化失败的真实原因**：启用 AFMF 时让 mpv 把警告/错误写入 `%APPDATA%\MPC-Q\mpv-amdfrc.log`，失败回退时读取日志中的真实错误（例如 `amf_frc: Failed to load AMF library`、`Creating filter 'amf_frc' failed`），状态卡片和 toast 不再只有通用提示，并给出对应处理建议：缺少 `amfrt64.dll` 需安装完整 Radeon Software / Adrenalin；驱动/显卡不支持或 D3D11 初始化失败需检查显卡型号与驱动。
+- **展示 amf_frc 初始化失败的真实原因**：启用 AFMF 时让 mpv 把警告/错误写入 `%APPDATA%\MPV-Q\mpv-amdfrc.log`，失败回退时读取日志中的真实错误（例如 `amf_frc: Failed to load AMF library`、`Creating filter 'amf_frc' failed`），状态卡片和 toast 不再只有通用提示，并给出对应处理建议：缺少 `amfrt64.dll` 需安装完整 Radeon Software / Adrenalin；驱动/显卡不支持或 D3D11 初始化失败需检查显卡型号与驱动。
 - **状态卡片展示 mpv 实际可见的适配器列表**：未检测到 AMD 驱动时直接列出 mpv D3D11 能看到的适配器（如 `Microsoft Basic Render Driver`），并说明 AFMF 需要 Windows 10/11、支持 AFMF 的较新 AMD 显卡（RX 6000/7000/9000 等）与完整 AMD 驱动；检测到 RX 400/500/5000、Vega 等老型号时给出非阻塞提示。
 - **修复首次添加 amf_frc 时误判帧格式的竞态**：此前在 `hwdec-current` 尚未确定时默认按硬件直通处理，若实际仍是软件帧会因缺少 `format=d3d11` 而报 `autoconvert: Failed to create HW uploader`。现在只有确认 `hwdec-current=d3d11va` 才走直通，其余情况一律先用 `format=d3d11` 上传；`hwdec-current` 之后变为 `d3d11va` 时会自动重同步切回直通。
 - **切换外部 mpv 内核后强制重新检测显卡**：保存设置校验 AMD 插帧时按候选内核路径重新枚举 DXGI，避免沿用旧内核缓存结果。
@@ -113,7 +132,7 @@
 
 ### 验证
 
-- 新增 `scripts/verify-amd-frc.js`（12 项全部通过，隔离 APPDATA，真实启动 Electron + mpv，同时覆盖普通环境与 `MPCQ_TEST_FAKE_AMD` 模拟 AMD 环境）：渲染状态字段与随包 mpv 的 `amf_frc` 检测；无 AMD 驱动时拒绝启用并说明原因；拒绝手写 `amf_frc`；设置页开关/档位/状态卡片；模拟环境保存完整设置；启动参数强制 `gpu-next + d3d11 + d3d11va`；`amf_frc` 初始化失败自动回退后视频有画面、不残留滤镜；滤镜参数正确拼接；关闭后恢复默认渲染配置；重启后配置持久化。
+- 新增 `scripts/verify-amd-frc.js`（12 项全部通过，隔离 APPDATA，真实启动 Electron + mpv，同时覆盖普通环境与 `MPVQ_TEST_FAKE_AMD` 模拟 AMD 环境）：渲染状态字段与随包 mpv 的 `amf_frc` 检测；无 AMD 驱动时拒绝启用并说明原因；拒绝手写 `amf_frc`；设置页开关/档位/状态卡片；模拟环境保存完整设置；启动参数强制 `gpu-next + d3d11 + d3d11va`；`amf_frc` 初始化失败自动回退后视频有画面、不残留滤镜；滤镜参数正确拼接；关闭后恢复默认渲染配置；重启后配置持久化。
 - 回归：`verify-external` 39/39、`verify-settings` 22/22、`verify-regressions` 19/19、`verify-hwdec` 6/6。
 
 ## v1.14.1 — 修复右键「硬件解码」菜单显示与实际设置不一致
@@ -151,7 +170,7 @@
 - **设置 GPU 渲染器后黑屏无画面**：此前所选 `--gpu-api` / `--gpu-context`（如 Vulkan/winvk）在当前显卡或驱动不可用时，mpv 会直接退出，界面只剩空视频区且没有提示。现在主进程记录当前渲染模式（`configured / safe / direct3d`），启动阶段如 mpv 快速失败会自动按 `gpu-next + 自动` → `direct3d` 顺序回退到可用后端并恢复播放，同时弹出提示；用户保存渲染器设置时会自动热重启 mpv 内核并保留当前文件与进度，不再需要退出整个应用。
 - **播放中 mpv 内核异常退出后无法恢复**：现在监听 mpv 意外退出，有限次数内（最多 2 次，退避）自动重启并恢复当前文件、播放进度与暂停状态；内核稳定运行 8 秒后清零重试计数。用户主动停止或切换文件后不会再用旧快照恢复旧文件；同时修复了自动重启等待期间停止/切文件仍可能重新打开旧文件的竞态。
 - **退出重开丢失上次播放记录点**：真正原因是点击窗口关闭按钮时主窗口先销毁、mpv 的 `--wid` 子窗口随之失效，等到 `before-quit` 才保存时 mpv 返回的 `time-pos`/`duration` 为空，`write-watch-later-config` 写出缺少 `start=` 的记录并覆盖原有记录。现在主窗口 `close` 时先等待 mpv 保存续播点（带超时）再真正关闭，并在退出流程中避免二次写入覆盖；旧版 `mpv.conf` 里的 `save-position-on-quit=yes` 会自动迁移为 `no`，旧版 `input.conf` 中与内置逻辑冲突的 `q` / `f` 绑定会被停用并补上 `Shift+I` 重载快捷键，遗留的 `aurora_bridge.lua` 会被清理。经过旧配置隔离实测，关闭重开后可从上次退出位置继续播放。
-- **右键「关于 MPC-Q」只左移不显示内容**：侧栏面板样式的定位缺陷导致关于面板被推出可视区域，现修正为在右侧正确显示；面板动态内容与中英文切换也一并修复，切换语言后不再退回中文原文。
+- **右键「关于 MPV-Q」只左移不显示内容**：侧栏面板样式的定位缺陷导致关于面板被推出可视区域，现修正为在右侧正确显示；面板动态内容与中英文切换也一并修复，切换语言后不再退回中文原文。
 - **设置保存覆盖运行时数据**：此前设置页保存会把整个设置快照写回，旧快照中过期的最近播放、窗口布局、循环模式、渲染器等字段会覆盖主进程正在运行的值。现在只提交真正发生变化的字段，并在主进程侧先深拷贝当前配置再比较，避免 `config.get()` 返回内部引用导致差异判断失效。
 - **播完最后一帧被清空 / 空格无法重播**：自然播放结束后默认保持最后一帧画面，按空格可在当前文件从头重新播放（`keep-open=no` 场景也正确进入已结束状态）。
 - **同时拖入视频与字幕只加载视频**：主进程记录待挂载字幕后，在首个匹配的 `file-loaded` 时机挂载字幕/弹幕，不再因加载顺序丢失。
@@ -196,12 +215,12 @@
 - **SMB（Windows 共享）**：填写服务器、共享名与可选起始目录，通过系统 `net.exe use` 建立会话（密码经标准输入传入，不出现在命令行），浏览走 Windows 原生 UNC 路径，mpv 直接播放 `\\服务器\共享\...` 下的视频/音频；将 1219 / 1326 / 53 / 67 / 1272 等系统错误码与网络异常映射为友好中文提示。
 - **WebDAV（含 HTTPS）**：主进程实现 PROPFIND 目录浏览（Depth 1、Basic Auth、自动跟随最多 5 次重定向，跨域时丢弃 Authorization，支持自签名证书选项与超时/响应大小限制）；播放时通过 `127.0.0.1` 随机端口、随机令牌的本机 HTTP 代理流式转发，自动附加认证并透传 Range / If-Range / 206 / Content-Range / Content-Length / ETag，mpv 只接触无凭据的本地临时 URL，不写入最近播放，退出时自动关闭代理。
 - **类手机播放器的浏览体验**：左侧已保存存储列表（图标区分 SMB / WebDAV、支持编辑）、右侧面包屑 + 返回上级 + 刷新 + 文件夹行与媒体行（类型图标、大小、修改时间、空状态、加载中、错误重试）；点击文件夹进入，点击音视频文件立即在主窗口播放并关闭 NAS 窗口；文件行可单独「加入播放列表」，文件夹行 / 工具栏可「播放全部」或「全部加入列表」；列表按文件夹优先 + 自然数序排序，只显示文件夹与支持的音视频文件并隐藏点文件。
-- **固定地址与密码保存**：配置存于 `%APPDATA%\MPC-Q\nas-connections.json`，密码使用 Electron `safeStorage`（Windows DPAPI）加密并带 `e:` 前缀（不可用时回退 `p:` 编码），列表接口绝不回传密码，只返回 `hasPassword`；编辑时密码留空沿用旧密码，可勾选清除；WebDAV 地址内嵌的 `user:pass@` 自动拆分保存并从地址中剥离，地址缺少协议时自动补 `http://`。
+- **固定地址与密码保存**：配置存于 `%APPDATA%\MPV-Q\nas-connections.json`，密码使用 Electron `safeStorage`（Windows DPAPI）加密并带 `e:` 前缀（不可用时回退 `p:` 编码），列表接口绝不回传密码，只返回 `hasPassword`；编辑时密码留空沿用旧密码，可勾选清除；WebDAV 地址内嵌的 `user:pass@` 自动拆分保存并从地址中剥离，地址缺少协议时自动补 `http://`。
 - 主窗口所有音视频显示路径兼容 NAS：播放列表展示名解码 WebDAV 代理 URL 的文件名、窗口标题显示解码后的文件名；新增约 150 条 NAS 相关中英文词条与主进程错误提示翻译。
 
 ### 验证与修复
 
-- 新增 `scripts/verify-nas.js`（47 项全部通过）：使用本地模拟 WebDAV 服务器（PROPFIND / Basic Auth / Range 206 / 跨域重定向探针）与本机临时 SMB 共享 `mpcqtest`，覆盖保存/加密/列表脱敏、中文与空格路径、空目录、视频与音频代理播放、文件夹播放与追加、SMB 浏览与 UNC 播放、会话恢复、编辑保留/清除密码、删除确认、错误映射、路径穿越拒绝与中英文切换。
+- 新增 `scripts/verify-nas.js`（47 项全部通过）：使用本地模拟 WebDAV 服务器（PROPFIND / Basic Auth / Range 206 / 跨域重定向探针）与本机临时 SMB 共享 `mpvqtest`，覆盖保存/加密/列表脱敏、中文与空格路径、空目录、视频与音频代理播放、文件夹播放与追加、SMB 浏览与 UNC 播放、会话恢复、编辑保留/清除密码、删除确认、错误映射、路径穿越拒绝与中英文切换。
 - 验证中发现并修复 WebDAV 嵌套目录解析问题：`parseDavMultistatus` 原先按连接根目录计算相对路径，进入子目录后直接子项因路径中含 `/` 被全部过滤；现改为以「连接根路径 + 当前浏览路径」为基准提取直接子项，根路径为 `/`、`/dav` 等子路径与任意目录层级均可正常浏览。
 - 修复 WebDAV 重定向时跨域仍会重新附加 Authorization 的问题（改为跨域跳转显式跳过认证头，并保留 307/308 的请求体），补充响应提前中断/超大响应保护与 XML 数字实体范围校验。
 - 全量回归通过：`verify-optimization` 43/43、`verify-update` 21/21、`verify-features` 25/25、`verify-usability` 13/13、`verify-play-interactions` 6/6、`verify-settings` 22/22、`verify-ui-polish` 15/15、`verify-resume` 17/17。
@@ -228,7 +247,7 @@
 - 修复自动更新提示 `invalid package`：解压更新包写入 `resources/app.asar` 时临时关闭 Electron 主进程的 asar 补丁（`process.noAsar`），按普通二进制文件落盘。
 - 修复替换阶段必然 `EBUSY`：OTA helper 改从临时目录里的独立运行时副本启动，全程关闭 asar 支持，对文件占用类错误带退避重试，rename 失败退化为复制 + 删除。
 - 修复更新成功后新版未自动重启：helper 启动新版本前清除继承的 `ELECTRON_RUN_AS_NODE=1` 与 `NODE_OPTIONS`。
-- 修复半成品暂存目录被误安装：完整解压成功后写入 `.mpcq-ready` 完成标记；准备失败立即清理暂存目录与损坏缓存；替换只接受 `staged` 状态且必须带完成标记。
+- 修复半成品暂存目录被误安装：完整解压成功后写入 `.mpvq-ready` 完成标记；准备失败立即清理暂存目录与损坏缓存；替换只接受 `staged` 状态且必须带完成标记。
 - 下载缓存同时核对文件大小与 GitHub 提供的 SHA-256（`digest`）。
 - 替换失败逐文件回滚并重新拉起旧版本显示错误；启动时把残留 `installing` 状态按失败上报。
 - 更新成功后清理暂存目录、状态文件、已用过的更新包缓存 zip；helper 退出后自动删除自身临时运行时副本。
@@ -262,14 +281,14 @@
 ## v1.8.x 系列
 
 - **v1.8.0**：自动检测更新与 OTA 升级（GitHub Releases 按架构选择 x64/x86 包，退出时独立进程替换并自动重启）。
-- 更新历史持久化到配置目录 `%APPDATA%\MPC-Q\update-history.json`，修复版本号显示。
+- 更新历史持久化到配置目录 `%APPDATA%\MPV-Q\update-history.json`，修复版本号显示。
 - 设置窗口改为独立无边框窗口并铺满面板，去掉多余外边框。
 - 新增网络地址播放（`Ctrl+U`）：HTTP(S)、HLS（`.m3u8`）、RTSP/RTSPS、RTMP/RTMPS/RTMPT，裸地址按端口推断协议；新增「设置 → 网络」请求头/缓存/超时/TLS/RTSP 传输方式配置与最近网络地址。
 - x86 版处理 Microsoft Defender 对官方 `libcurl.dll` 的误报问题。
 
 ## v1.6.4 – v1.7.3 系列
 
-- **v1.6.4**：由 Aurora Player 更名为 MPC-Q，界面修复与双击播放。
+- **v1.6.4**：由 Aurora Player 更名为 MPV-Q，界面修复与双击播放。
 - **v1.6.5**：播放区滚轮调音量、按上下文的双击行为、焦点修复。
 - **v1.6.6 – v1.6.9**：记住播放位置、停止后重播与退出重开自动续播；改为静默续播并移除续播询问；空闲双击重播上次视频并从记录位置续播；修复打开新文件时重播上一个视频。
 - **v1.7.0 – v1.7.1**：播完视频再次打开立即从头重播；进度条明确停在终点；恢复弹幕水平滚动。

@@ -89,7 +89,7 @@ function main() {
     run('npx', ['electron-builder', '--win', `--${arch}`, '--dir',
       `-c.directories.output=dist/win-${arch}-unpacked`]);
 
-    const zipName = `MPC-Q-${VERSION}-win-${arch === 'ia32' ? 'x86' : 'x64'}.zip`;
+    const zipName = `MPV-Q-${VERSION}-win-${arch === 'ia32' ? 'x86' : 'x64'}.zip`;
     const zipPath = path.join(DIST, zipName);
     try { fs.unlinkSync(zipPath); } catch (e) {}
     // tar -a 在本环境不会生成真正的 ZIP（产出的是 TAR 内容），改用 Python zipfile。

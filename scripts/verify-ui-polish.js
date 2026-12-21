@@ -63,9 +63,9 @@ async function targetOf(predicate, timeout = 12000) {
 
 (async () => {
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-  const exe = process.env.MPCQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
-  const cwd = process.env.MPCQ_CWD || ROOT;
-  const baseArgs = process.env.MPCQ_EXE ? [] : ['.'];
+  const exe = process.env.MPVQ_EXE || path.join(ROOT, 'node_modules/electron/dist/electron.exe');
+  const cwd = process.env.MPVQ_CWD || ROOT;
+  const baseArgs = process.env.MPVQ_EXE ? [] : ['.'];
   const child = spawn(exe, [...baseArgs, `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
     { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = '';
@@ -76,24 +76,24 @@ async function targetOf(predicate, timeout = 12000) {
     if (!mainTarget) throw new Error('main page missing: ' + logs.slice(-2000));
     wsM = await openWs(mainTarget.webSocketDebuggerUrl);
     for (let i = 0; i < 60; i++) {
-      if (await ev(wsM, 100 + i, `!!window.__mpcq`)) break;
+      if (await ev(wsM, 100 + i, `!!window.__mpvq`)) break;
       await sleep(300);
     }
 
     // 确保起始语言是中文，避免上一次验收残留影响断言。
     await ev(wsM, 120, `window.i18n.setLanguage('zh-CN'); true`);
-    await ev(wsM, 121, `window.mpcq.settingsOpen(); true`);
+    await ev(wsM, 121, `window.mpvq.settingsOpen(); true`);
     const stTarget = await targetOf(t => t.type === 'page' && t.url.includes('settings.html'), 15000);
     if (!stTarget) throw new Error('settings page missing');
     wsS = await openWs(stTarget.webSocketDebuggerUrl);
     for (let i = 0; i < 60; i++) {
-      if (await ev(wsS, 130 + i, `!!window.__mpcqSettings`)) break;
+      if (await ev(wsS, 130 + i, `!!window.__mpvqSettings`)) break;
       await sleep(250);
     }
     await sleep(400);
 
     // 1. 原生白色菜单栏必须隐藏
-    const layout = await jev(wsM, 200, `(async()=>JSON.stringify(await window.mpcq.debugLayout()))()`);
+    const layout = await jev(wsM, 200, `(async()=>JSON.stringify(await window.mpvq.debugLayout()))()`);
     check('设置窗口没有原生白色菜单栏', layout.settingsMenuVisible === false,
       `settingsMenuVisible=${layout.settingsMenuVisible}`);
 
@@ -137,7 +137,7 @@ async function targetOf(predicate, timeout = 12000) {
       JSON.stringify(dd));
 
     // 3. 右键菜单只有一个设置入口（中文）
-    const zhMenu = await ev(wsM, 220, `JSON.stringify(window.__mpcq.contextMenu.build({x:1,y:1}).map(i=>i.label))`);
+    const zhMenu = await ev(wsM, 220, `JSON.stringify(window.__mpvq.contextMenu.build({x:1,y:1}).map(i=>i.label))`);
     const zhLabels = JSON.parse(zhMenu).filter(Boolean);
     check('右键菜单只有一个设置入口',
       zhLabels.filter(x => x.startsWith('偏好设置')).length === 1 &&
@@ -146,22 +146,22 @@ async function targetOf(predicate, timeout = 12000) {
       JSON.stringify(zhLabels.filter(x => x.includes('设置') || x.includes('重新载入') || x.includes('插件'))));
 
     // 4. Tab 绑定 mpv stats
-    const inputConf = await ev(wsM, 230, `window.mpcq.getInputConf()`);
+    const inputConf = await ev(wsM, 230, `window.mpvq.getInputConf()`);
     const tabLines = String(inputConf).split(/\r?\n/).filter(l => /^TAB\s+/i.test(l.trim()));
     check('Tab 只绑定一次 mpv 信息面板',
       tabLines.length === 1 && /script-binding\s+stats\/display-stats-toggle/i.test(tabLines[0]),
       JSON.stringify(tabLines));
-    const tabCmd = await ev(wsM, 231, `(async()=>{try{await window.mpcq.mpv('script-binding',['stats/display-stats-toggle']);return 'ok'}catch(e){return String(e&&e.message||e)}})()`);
+    const tabCmd = await ev(wsM, 231, `(async()=>{try{await window.mpvq.mpv('script-binding',['stats/display-stats-toggle']);return 'ok'}catch(e){return String(e&&e.message||e)}})()`);
     check('mpv stats 信息命令可执行', tabCmd === 'ok', String(tabCmd));
     const statsConfPath = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-      'MPC-Q', 'mpv', 'script-opts', 'stats.conf');
+      'MPV-Q', 'mpv', 'script-opts', 'stats.conf');
     const mpvConfPath = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-      'MPC-Q', 'mpv', 'mpv.conf');
+      'MPV-Q', 'mpv', 'mpv.conf');
     let statsConf = '';
     try { statsConf = fs.readFileSync(statsConfPath, 'utf8'); } catch (e) { statsConf = ''; }
     let mpvConf = '';
     try { mpvConf = fs.readFileSync(mpvConfPath, 'utf8'); } catch (e) { mpvConf = ''; }
-    const statsArgs = await jev(wsM, 232, `(async()=>JSON.stringify((await window.mpcq.renderStatus()).startupArgs || []))()`);
+    const statsArgs = await jev(wsM, 232, `(async()=>JSON.stringify((await window.mpvq.renderStatus()).startupArgs || []))()`);
     const hasForcedStatsStyle = Array.isArray(statsArgs) &&
       statsArgs.includes('--osd-border-style=opaque-box') &&
       statsArgs.some(a => /^--script-opts=.*stats-font_color=8AE0FF/.test(a) &&
@@ -201,9 +201,9 @@ async function targetOf(predicate, timeout = 12000) {
     })`);
     const st = JSON.parse(stText);
     check('设置窗口文案切换为英文', st.title === 'General' && st.nav === 'General' && /Save/i.test(st.save), stText);
-    const savedLang = await ev(wsM, 252, `(async()=>{const s=await window.mpcq.getSettings();return s.general.language})()`);
+    const savedLang = await ev(wsM, 252, `(async()=>{const s=await window.mpvq.getSettings();return s.general.language})()`);
     check('语言选择已写入配置', savedLang === 'en-US', String(savedLang));
-    const enMenu = await ev(wsM, 253, `JSON.stringify(window.__mpcq.contextMenu.build({x:1,y:1}).map(i=>i.label))`);
+    const enMenu = await ev(wsM, 253, `JSON.stringify(window.__mpvq.contextMenu.build({x:1,y:1}).map(i=>i.label))`);
     check('英文右键菜单同样只有一个设置入口',
       !JSON.parse(enMenu).some(x => /Plugins.*mpv.*config/i.test(x || '')), enMenu);
 
@@ -212,12 +212,12 @@ async function targetOf(predicate, timeout = 12000) {
     await sleep(150);
     await cdpClickSelector(wsS, 261, '.dd[data-key="general.language"] .dd-list button[data-value="zh-CN"]');
     await sleep(400);
-    const backState = await jev(wsM, 262, `(async()=>{const s=await window.mpcq.getSettings();return JSON.stringify({lang:s.general.language,title:document.getElementById('btn-settings').title})})()`);
+    const backState = await jev(wsM, 262, `(async()=>{const s=await window.mpvq.getSettings();return JSON.stringify({lang:s.general.language,title:document.getElementById('btn-settings').title})})()`);
     const ddValue = await ev(wsS, 263, `document.querySelector('.dd[data-key="general.language"] .dd-value').dataset.value`);
     check('切回中文后配置还原', backState.lang === 'zh-CN', JSON.stringify(backState) + ' dd=' + ddValue);
     check('切回中文后界面还原', backState.title === '设置 (Ctrl+,)', JSON.stringify(backState) + ' dd=' + ddValue);
 
-    await ev(wsM, 270, `window.mpcq.settingsClose(); true`);
+    await ev(wsM, 270, `window.mpvq.settingsClose(); true`);
     await sleep(300);
     const passed = results.filter(r => r.ok).length;
     console.log(`\n${passed}/${results.length} checks passed`);

@@ -16,7 +16,7 @@ const fs = require('fs');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9299;
 const MEDIA = 'C:/workbuddy/annieweb-cleanup-backup-20261204/.tmp/live-fixcopy.mp4';
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpcq-amdfrc-test-'));
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'mpvq-amdfrc-test-'));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
 function check(name, ok, detail) {
@@ -42,7 +42,7 @@ async function cdp(ws, method, params) {
 }
 const ev = (ws, expr) => cdp(ws, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
 const props = async (ws, names) => {
-  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getProps(${JSON.stringify(names)})))()`)); }
+  try { return JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getProps(${JSON.stringify(names)})))()`)); }
   catch (e) { return {}; }
 };
 async function waitFor(fn, timeout = 9000, step = 250) {
@@ -64,7 +64,7 @@ async function targetOf(pred, timeout = 10000) {
   return null;
 }
 async function launch(appdata, extraEnv = {}) {
-  const env = { ...process.env, APPDATA: appdata, MPCQ_TEST_NO_DIALOG: '1', MPCQ_TEST_NO_SHELL: '1', ...extraEnv };
+  const env = { ...process.env, APPDATA: appdata, MPVQ_TEST_NO_DIALOG: '1', MPVQ_TEST_NO_SHELL: '1', ...extraEnv };
   delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
   const child = spawn(path.join(ROOT, 'node_modules/electron/dist/electron.exe'),
     ['.', `--remote-debugging-port=${PORT}`, '--no-sandbox', '--in-process-gpu', '--use-angle=swiftshader'],
@@ -77,7 +77,7 @@ async function launch(appdata, extraEnv = {}) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   for (let i = 0; i < 60; i++) {
-    if (await ev(ws, `!!(window.__mpcq && window.__mpcq.player && window.mpcq)`)) break;
+    if (await ev(ws, `!!(window.__mpvq && window.__mpvq.player && window.mpvq)`)) break;
     await sleep(250);
   }
   await sleep(500);
@@ -85,18 +85,18 @@ async function launch(appdata, extraEnv = {}) {
 }
 async function closeApp(app) {
   if (!app || !app.child || app.child.exitCode !== null) return;
-  try { await ev(app.ws, `window.mpcq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
+  try { await ev(app.ws, `window.mpvq.windowAction('close'); true`).catch(() => {}); } catch (e) { /* ignore */ }
   await new Promise(r => {
     app.child.once('exit', r);
     setTimeout(() => { try { app.child.kill(); } catch (e) {} r(); }, 8000);
   });
 }
-const getSettings = async ws => JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.getSettings()))()`));
-const renderStatus = async ws => JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpcq.renderStatus()))()`));
-const applyRaw = ws => async patch => ev(ws, `(async()=>{try{await window.mpcq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
-const settingsFile = appdata => path.join(appdata, 'MPC-Q', 'settings.json');
+const getSettings = async ws => JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.getSettings()))()`));
+const renderStatus = async ws => JSON.parse(await ev(ws, `(async()=>JSON.stringify(await window.mpvq.renderStatus()))()`));
+const applyRaw = ws => async patch => ev(ws, `(async()=>{try{await window.mpvq.setSettings(${JSON.stringify(patch)});return 'OK'}catch(e){return 'ERR:'+String((e&&e.message)||e)}})()`);
+const settingsFile = appdata => path.join(appdata, 'MPV-Q', 'settings.json');
 async function openMediaAndWait(ws) {
-  await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+  await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
   return waitFor(async () => {
     const p = await props(ws, ['path', 'time-pos', 'vo-configured']);
     return p.path && typeof p['time-pos'] === 'number' && p['time-pos'] > 0.4 && p['vo-configured'] ? p : null;
@@ -109,7 +109,7 @@ async function openMediaAndWait(ws) {
     // ===== 1. 普通环境：检测结果、拒绝假开关、拒绝手写 amf_frc =====
     const APPDATA1 = path.join(TMP, 'appdata-normal');
     fs.mkdirSync(APPDATA1, { recursive: true });
-    app = await launch(APPDATA1, { MPCQ_TEST_FAKE_AMD: '' });
+    app = await launch(APPDATA1, { MPVQ_TEST_FAKE_AMD: '' });
     let ws = app.ws;
     const apply1 = applyRaw(ws);
     await apply1({ general: { language: 'zh-CN' }, audio: { audioDevice: 'null' } });
@@ -148,12 +148,12 @@ async function openMediaAndWait(ws) {
       String(r).startsWith('ERR:') && /amf_frc/.test(String(r)) && /AMD 插帧/.test(String(r)) && disk.external.videoFilters === '',
       JSON.stringify({ r, vf: disk.external.videoFilters }));
 
-    const uiTarget = await (async () => { await ev(ws, `window.mpcq.settingsOpen('video'); true`); return targetOf(t => t.type === 'page' && t.url.includes('settings.html'), 10000); })();
+    const uiTarget = await (async () => { await ev(ws, `window.mpvq.settingsOpen('video'); true`); return targetOf(t => t.type === 'page' && t.url.includes('settings.html'), 10000); })();
     if (!uiTarget) throw new Error('settings window missing');
     const sws = new WebSocket(uiTarget.webSocketDebuggerUrl);
     await new Promise((res, rej) => { sws.onopen = res; sws.onerror = rej; });
     for (let i = 0; i < 40; i++) {
-      if (await ev(sws, `!!window.__mpcqSettings && !!document.querySelector('[data-key="video.amdFrc.enabled"]')`)) break;
+      if (await ev(sws, `!!window.__mpvqSettings && !!document.querySelector('[data-key="video.amdFrc.enabled"]')`)) break;
       await sleep(250);
     }
     await sleep(500);
@@ -169,13 +169,13 @@ async function openMediaAndWait(ws) {
       ui.toggle && ui.profile === 'auto' && ui.mv === 'native' && ui.fallback && ui.indicator &&
       /AMD 显卡 \/ 驱动/.test(ui.statusText) && /插帧滤镜/.test(ui.statusText) && /当前状态/.test(ui.statusText),
       JSON.stringify(ui));
-    await ev(ws, `window.mpcq.windowAction('close-settings'); true`).catch(() => {});
+    await ev(ws, `window.mpvq.windowAction('close-settings'); true`).catch(() => {});
     await closeApp(app); app = null;
 
     // ===== 2. 模拟 AMD 环境：验证启用流程、D3D11 启动参数、失败自动回退不黑屏、持久化 =====
     const APPDATA2 = path.join(TMP, 'appdata-fake-amd');
     fs.mkdirSync(APPDATA2, { recursive: true });
-    app = await launch(APPDATA2, { MPCQ_TEST_FAKE_AMD: '1' });
+    app = await launch(APPDATA2, { MPVQ_TEST_FAKE_AMD: '1' });
     ws = app.ws;
     const apply2 = applyRaw(ws);
     await apply2({
@@ -206,7 +206,7 @@ async function openMediaAndWait(ws) {
     const p1 = await props(ws, ['path', 'time-pos', 'vo-configured', 'vf']);
     await sleep(700);
     const p2 = await props(ws, ['time-pos', 'vo-configured']);
-    const dbg = JSON.parse(await ev(ws, `window.mpcq.debugLayout().then(x=>JSON.stringify({ videoVisible: x.videoVisible, currentFile: x.currentFile }))`));
+    const dbg = JSON.parse(await ev(ws, `window.mpvq.debugLayout().then(x=>JSON.stringify({ videoVisible: x.videoVisible, currentFile: x.currentFile }))`));
     const vfHasAmf = String(JSON.stringify(p1.vf || p1)).includes('amf_frc') || String(JSON.stringify(p2.vf || p2)).includes('amf_frc');
     if (a1.state === 'failed') {
       check('amf_frc 初始化失败时自动回退普通播放：视频仍在播放、窗口可见、不残留 amf_frc',
@@ -230,7 +230,7 @@ async function openMediaAndWait(ws) {
     // 重复打开/切换文件与更改档位：每条视频链最多只能有一个 amf_frc，绝不能叠成 2 倍/4 倍插帧。
     const countAmfFrc = p => (Array.isArray(p && p.vf) ? p.vf : [])
       .filter(f => /amf_frc/i.test(String((f && (f.name || f.filter)) || ''))).length;
-    await ev(ws, `window.mpcq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
+    await ev(ws, `window.mpvq.openFiles([${JSON.stringify(MEDIA)}], false).then(()=>true)`);
     await sleep(1700);
     const pReload = await props(ws, ['vf', 'vo-configured', 'time-pos']);
     const stReload = await renderStatus(ws);
@@ -260,7 +260,7 @@ async function openMediaAndWait(ws) {
     await closeApp(app); app = null;
 
     // 重启后设置持久化（含 profile 等子项）
-    app = await launch(APPDATA2, { MPCQ_TEST_FAKE_AMD: '1' });
+    app = await launch(APPDATA2, { MPVQ_TEST_FAKE_AMD: '1' });
     ws = app.ws;
     const savedAfterRestart = await getSettings(ws);
     const stored = JSON.parse(fs.readFileSync(settingsFile(APPDATA2), 'utf8'));

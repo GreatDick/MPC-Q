@@ -29,7 +29,7 @@ function download(url, dest) {
   return new Promise((resolve, reject) => {
     const request = (currentUrl, redirects = 0) => {
       if (redirects > 5) return reject(new Error('Too many redirects'));
-      https.get(currentUrl, { headers: { 'User-Agent': 'mpc-q-builder' } }, (res) => {
+      https.get(currentUrl, { headers: { 'User-Agent': 'mpv-q-builder' } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           return request(res.headers.location, redirects + 1);

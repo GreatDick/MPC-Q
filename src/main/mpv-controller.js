@@ -101,7 +101,7 @@ class MpvController extends EventEmitter {
       if (!dir) continue;
       try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* 忽略 */ }
     }
-    this.ipcPath = `\\\\.\\pipe\\mpcq-mpv-${crypto.randomBytes(6).toString('hex')}`;
+    this.ipcPath = `\\\\.\\pipe\\mpvq-mpv-${crypto.randomBytes(6).toString('hex')}`;
     const args = [
       `--wid=${options.wid}`,
       `--input-ipc-server=${this.ipcPath}`,
@@ -125,7 +125,7 @@ class MpvController extends EventEmitter {
     ];
     // 让随 mpv 分发的脚本能定位到同目录的辅助程序（如 danmaku-unpack.exe）。
     const env = { ...process.env };
-    if (options.mpvDir) env.MPCQ_MPV_DIR = options.mpvDir;
+    if (options.mpvDir) env.MPVQ_MPV_DIR = options.mpvDir;
     // stdout 不使用：若保留管道而不读取，mpv 输出较多时可能填满缓冲区被阻塞。
     this.proc = spawn(this.mpvExe, args, {
       windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env
