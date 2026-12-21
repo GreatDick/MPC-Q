@@ -192,7 +192,9 @@ function findItem(items, id) {
   const slCancel = JSON.parse(await ev(`JSON.stringify({hidden: document.getElementById('status-sleep').classList.contains('hidden'), rem: window.__mpvq.player.getSleepTimer()})`));
   check('取消睡眠定时后倒计时消失', slCancel.hidden === true && slCancel.rem === 0, JSON.stringify(slCancel));
   // 到点自动暂停（用 0.01 分钟 = 0.6 秒快速验证）
-  await ev(`window.mpvq.mpv('set_property',['pause',false]).then(()=>{ window.__mpvq.player.setSleepTimer(0.01); }).then(()=>true)`);
+  // 先回到 0.5 秒处再播放，避免 2 秒测试视频在定时触发前刚好播到片尾 EOF，
+  // 导致 mpv 在 EOF 状态下不保留 pause=true，造成与功能无关的偶发失败。
+  await ev(`window.mpvq.mpv('seek', [0.5, 'absolute', 'exact']).then(()=>window.mpvq.mpv('set_property',['pause',false])).then(()=>{ window.__mpvq.player.setSleepTimer(0.01); }).then(()=>true)`);
   await sleep(1500);
   const slFire = JSON.parse(await ev(`window.mpvq.getProps(['pause']).then(p=>JSON.stringify({pause:p.pause, hidden: document.getElementById('status-sleep').classList.contains('hidden'), rem: window.__mpvq.player.getSleepTimer()}))`));
   check('睡眠定时到点自动暂停播放并清除倒计时', slFire.pause === true && slFire.hidden === true && slFire.rem === 0, JSON.stringify(slFire));

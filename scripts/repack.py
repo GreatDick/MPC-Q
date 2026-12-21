@@ -62,6 +62,20 @@ def pack(src, dst):
         if not ensure_libcurl(src):
             raise RuntimeError('x86 包缺少 libcurl.dll，且无法从官方 mpv zip 补齐')
         print('  + resources/mpv/libcurl.dll (Defender 误报哈希已规避)', flush=True)
+    # 每个安装包只能携带自身架构的 koffi 原生模块，避免夹带另一架构的
+    # koffi.node 触发 Defender 误报（Generic ML PUA）并增大体积。
+    expected_arch = 'ia32' if is_x86 else 'x64'
+    other_arch = 'x64' if is_x86 else 'ia32'
+    koromix_dir = os.path.join(src, 'resources', 'app.asar.unpacked', 'node_modules', '@koromix')
+    expected_node = os.path.join(
+        koromix_dir, f'koffi-win32-{expected_arch}',
+        'win32_ia32' if is_x86 else 'win32_x64', 'koffi.node')
+    if not os.path.isfile(expected_node):
+        raise RuntimeError(f'缺少 {expected_arch} 架构 koffi.node: {expected_node}')
+    forbidden_dir = os.path.join(koromix_dir, f'koffi-win32-{other_arch}')
+    if os.path.exists(forbidden_dir):
+        raise RuntimeError(f'仍包含非目标架构目录: {forbidden_dir}')
+    print(f'  koffi 仅保留 {expected_arch} 原生模块', flush=True)
     tmp = dst + '.tmp'
     count = 0
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:

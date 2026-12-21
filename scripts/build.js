@@ -66,6 +66,50 @@ function cleanBuildDir(dir) {
   if (fs.existsSync(dir)) throw new Error(`无法清理旧构建目录: ${dir}`);
 }
 
+// 构建某个架构前把另一架构的 koffi 原生包暂时移出 node_modules：
+// package.json 为同时支持 x64/x86 安装了两套可选依赖，electron-builder
+// 会把已安装的生产依赖全部塞进 app.asar（并把 .node 解包到 app.asar.unpacked），
+// 导致 x64 包夹带未使用的 32 位 koffi.node（Defender 报 Generic ML PUA），
+// x86 包夹带 x64 版。构建结束（含失败）后立即恢复，不影响本机安装状态。
+function hideOtherArchFfi(arch) {
+  const other = arch === 'x64' ? 'ia32' : 'x64';
+  const src = path.join(ROOT, 'node_modules', '@koromix', `koffi-win32-${other}`);
+  if (!fs.existsSync(src)) return () => {};
+  const holdDir = path.join(DIST, '.ffi-pack', 'hold');
+  fs.mkdirSync(holdDir, { recursive: true });
+  const hold = path.join(holdDir, `${other}-${process.pid}`);
+  fs.rmSync(hold, { recursive: true, force: true });
+  fs.renameSync(src, hold);
+  return () => {
+    if (fs.existsSync(hold)) {
+      fs.rmSync(src, { recursive: true, force: true });
+      fs.renameSync(hold, src);
+    }
+  };
+}
+
+// 打包后校验：目标架构 koffi 原生模块必须存在，另一架构的目录不能出现在
+// app.asar.unpacked 或 app.asar 内，避免防御软件误报未使用的 32 位原生模块。
+function verifyKoffiArch(outDir, arch) {
+  const expected = arch === 'ia32' ? 'ia32' : 'x64';
+  const other = expected === 'x64' ? 'ia32' : 'x64';
+  const unpackedRoot = path.join(outDir, 'resources', 'app.asar.unpacked', 'node_modules', '@koromix');
+  const expectedDir = path.join(unpackedRoot, `koffi-win32-${expected}`);
+  const forbiddenDir = path.join(unpackedRoot, `koffi-win32-${other}`);
+  const expectedNode = path.join(expectedDir, expected === 'x64' ? 'win32_x64' : 'win32_ia32', 'koffi.node');
+  if (!fs.existsSync(expectedNode)) throw new Error(`[verify] 缺少 ${expected} 架构 koffi.node: ${expectedNode}`);
+  if (fs.existsSync(forbiddenDir)) throw new Error(`[verify] 仍包含非目标架构目录: ${forbiddenDir}`);
+  const asarPath = path.join(outDir, 'resources', 'app.asar');
+  if (fs.existsSync(asarPath)) {
+    const asar = require('@electron/asar');
+    const entries = asar.listPackage(asarPath);
+    const bad = entries.find(e => e.replace(/\\/g, '/').includes(`/node_modules/@koromix/koffi-win32-${other}/`)
+      || e.replace(/\\/g, '/').endsWith(`/node_modules/@koromix/koffi-win32-${other}`));
+    if (bad) throw new Error(`[verify] app.asar 仍包含非目标架构: ${bad}`);
+  }
+  console.log(`[verify] koffi 仅保留 ${expected} 原生模块`);
+}
+
 function main() {
   const only = process.argv[2];
   const targets = only ? ARCHS.filter(a => a === only) : ARCHS;
@@ -84,10 +128,16 @@ function main() {
     // 每个架构独立输出目录，避免覆盖/清理触发安全删除限制。
     // electron-builder 在 --dir 模式下会在 output 下再建一层 win-unpacked。
     cleanBuildDir(path.join(DIST, `win-${arch}-unpacked`));
-    const outDir = path.join(DIST, `win-${arch}-unpacked`, 'win-unpacked');
+    const outDir = path.join(DIST, `win-${arch}-unpacked`, arch === 'ia32' ? 'win-ia32-unpacked' : 'win-unpacked');
 
-    run('npx', ['electron-builder', '--win', `--${arch}`, '--dir',
-      `-c.directories.output=dist/win-${arch}-unpacked`]);
+    const restoreFfi = hideOtherArchFfi(arch);
+    try {
+      run('npx', ['electron-builder', '--win', `--${arch}`, '--dir',
+        `-c.directories.output=dist/win-${arch}-unpacked`]);
+    } finally {
+      restoreFfi();
+    }
+    verifyKoffiArch(outDir, arch);
 
     const zipName = `MPV-Q-${VERSION}-win-${arch === 'ia32' ? 'x86' : 'x64'}.zip`;
     const zipPath = path.join(DIST, zipName);

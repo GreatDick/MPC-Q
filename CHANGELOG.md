@@ -3,6 +3,17 @@
 本文件记录 MPV-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.16.7 — 发布包按架构裁剪 koffi 原生模块（规避 Defender 误报）
+
+### 修复
+
+- **x64 发布包夹带未使用的 32 位 koffi 原生模块**：为同时支持 x64/x86 两种安装包，`package.json` 的两个可选依赖都会安装在开发机 `node_modules` 中，而 electron-builder 会把所有已安装的生产依赖一并写入 `app.asar` 并将 `.node` 解包到 `app.asar.unpacked`，导致 x64 包同时带有 `@koromix/koffi-win32-ia32/win32_ia32/koffi.node`（Microsoft Defender 将其报为 `Generic ML PUA`），x86 包也反向夹带 x64 版。现在构建脚本在打包每个架构前会临时移出另一架构的 koffi 目录、打包结束后无条件恢复，因此 x64 包只包含 `koffi-win32-x64`，x86 包只包含 `koffi-win32-ia32`；同时在构建与打包阶段校验目标架构 `koffi.node` 存在且另一架构目录未进入 `app.asar`/`app.asar.unpacked`，异常时直接终止构建。
+
+### 验证
+
+- x64 与 x86 构建均通过 `[verify] koffi 仅保留 x64/ia32 原生模块` 校验；解压检查 x64 ZIP，`koffi` 相关文件仅剩 `koffi-win32-x64` 的 4 个文件，`koffi-win32-ia32` 不再出现在 `app.asar` 与 `app.asar.unpacked` 中；`require('koffi')` 加载正常。
+- 全量回归通过：`verify-migration` 11/11、`verify-settings` 31/31、`verify-optimization` 43/43、`verify-features` 25/25、`verify-ui-polish` 16/16、`verify-regressions` 19/19、`verify-external` 39/39、`verify-core-path` 8/8、`verify-hwdec` 6/6、`verify-recovery` 8/8、`verify-amd-frc` 16/16、`verify-nas-recent` 7/7、`verify-nas-webdav` 6/6、`verify-network` 31/31、`verify-update` 25/25、`verify-resume` 19/19、`test-plugin-loading`、`test-danmaku` 8/8、`verify-play-interactions` 7/7。另修复 `verify-features` 睡眠定时用例偶发失败：播放 2 秒测试片累计等待后恰好到片尾 EOF，现触发定时前先回到 0.5 秒处再播放。
+
 ## v1.16.6 — 第六轮深度审计修复（spawn 失败回退、退出收尾、设置页竞态与保存原子性）
 
 ### 修复
