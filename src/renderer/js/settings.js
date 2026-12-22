@@ -755,12 +755,15 @@ class SettingsPanel {
     if (state.lastResult && state.lastResult.phase === 'failed') {
       setStatus(window.t('上次更新失败') + ': ' + (state.lastResult.error || ''));
     }
-    body.querySelector('#btn-update-check').addEventListener('click', async () => {
+    const checkBtn = body.querySelector('#btn-update-check');
+    checkBtn.addEventListener('click', async () => {
+      checkBtn.disabled = true;
       setStatus(window.t('正在检查更新…'));
       try {
         const info = await this.api.updateCheck();
         renderInfo(info);
       } catch (e) { setStatus(window.t('检查失败') + ': ' + (e.message || e)); }
+      finally { checkBtn.disabled = false; }
     });
     installBtn.addEventListener('click', async () => {
       installBtn.disabled = true;

@@ -32,6 +32,7 @@ const jev = async (ws, e) => { const r = await ev(ws, e); try { return JSON.pars
 async function targetOf(timeout = 30000) { const end = Date.now() + timeout; while (Date.now() < end) { try { const list = await fetch(`http://127.0.0.1:${PORT + 1}/json`).then(r => r.json()); const f = list.find(t => t.type === 'page' && t.url.includes('index.html')); if (f) return f; } catch (_) {} await sleep(250); } return null; }
 
 let zipBuf = null;
+let failChecks = false;
 function makeZip() {
   const zipPath = path.join(os.tmpdir(), 'mpvq-verify-update.zip');
   // 用 Python zipfile 通过命令行生成（Windows 无内置 zip 命令）
@@ -57,6 +58,9 @@ function startMock() {
       } else if (req.url.startsWith('/relative/')) {
         res.writeHead(302, { Location: req.url.slice('/relative'.length) });
         res.end();
+      } else if (failChecks && req.url.includes('/releases/latest')) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'simulated network failure' }));
       } else if (req.url.includes('/releases/latest')) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -211,6 +215,42 @@ function startMock() {
       check('渲染层能读取持久化更新历史', state2 && Array.isArray(state2.history) &&
         state2.history.some(r => r.result === 'success' && r.to === '1.7.2' && r.files === 88),
         JSON.stringify(state2 && Array.isArray(state2.history) ? state2.history.slice(0, 2) : state2));
+
+      // 检查更新失败时：设置窗口必须保持打开，只在关于页内联显示“检查失败”，不弹原生模态框抢焦点。
+      failChecks = true;
+      await ev(ws, `window.mpvq.settingsOpen('about')`);
+      let stTarget = null;
+      for (let i = 0; i < 80 && !stTarget; i++) {
+        try {
+          const list = await fetch(`http://127.0.0.1:${PORT + 1}/json`).then(r => r.json());
+          stTarget = list.find(x => x.type === 'page' && x.url.includes('settings.html'));
+        } catch (_) {}
+        if (!stTarget) await sleep(200);
+      }
+      check('设置窗口可打开', !!stTarget);
+      if (stTarget) {
+        const sws = new WebSocket(stTarget.webSocketDebuggerUrl);
+        await new Promise((r, j) => { sws.onopen = r; sws.onerror = j; });
+        const sev = (expr) => cdp(sws, seq++, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+        for (let i = 0; i < 60; i++) {
+          if (await sev(`!!document.querySelector('#btn-update-check')`)) break;
+          await sleep(200);
+        }
+        await sev(`document.querySelector('#btn-update-check').click()`);
+        let statusText = '';
+        for (let i = 0; i < 60; i++) {
+          statusText = await sev(`document.querySelector('#update-status') ? document.querySelector('#update-status').textContent : ''`);
+          if (/检查失败/.test(String(statusText))) break;
+          await sleep(200);
+        }
+        const btnDisabled = await sev(`document.querySelector('#btn-update-check') ? document.querySelector('#btn-update-check').disabled : null`);
+        const listAfter = await fetch(`http://127.0.0.1:${PORT + 1}/json`).then(r => r.json());
+        const stillOpen = listAfter.some(x => x.type === 'page' && x.url.includes('settings.html'));
+        check('检查更新失败后设置窗口保持打开', stillOpen, `open=${stillOpen}`);
+        check('检查更新失败在关于页内联显示且按钮恢复可用', /检查失败/.test(String(statusText)) && btnDisabled === false, `status=${statusText} disabled=${btnDisabled}`);
+        sws.close();
+      }
+      failChecks = false;
     }
   } catch (e) { check('应用验收无异常', false, e.stack || e.message); }
   finally {

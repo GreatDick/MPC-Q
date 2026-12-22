@@ -1824,12 +1824,10 @@ async function checkForUpdates(silent) {
     if (info.available) notifyUpdate('available', info);
     return info;
   } catch (e) {
-    const err = { error: e && e.message ? e.message : String(e) };
-    notifyUpdate('error', err);
-    if (!silent) dialog.showMessageBox(mainWindow, {
-      type: 'warning', title: '检查更新失败', message: '无法连接到更新服务器，请稍后重试。', detail: err.error, buttons: ['确定']
-    }).catch(() => {});
-    return { available: false, error: err.error };
+    const error = e && e.message ? e.message : String(e);
+    // 失败结果直接通过返回值交给设置页内联显示；不再弹出原生模态框（父窗口是主窗口，
+    // 会抢焦点并把设置窗口压到后面，看起来像设置菜单被自动关闭）；自动检查保持静默。
+    return { available: false, error };
   }
 }
 
