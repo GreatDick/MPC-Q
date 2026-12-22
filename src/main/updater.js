@@ -12,6 +12,19 @@ const https = require('https');
 const zlib = require('zlib');
 const crypto = require('crypto');
 
+// 在 Electron 主进程里优先走 Chromium 网络栈（net.fetch）：
+//  - 使用 Windows 系统信任的根证书（可正确处理公司/校园网/代理注入的证书链），
+//    避免 Node https 报 self signed certificate in certificate chain；
+//  - 自动跟随 Windows 系统代理 / PAC。
+// 纯 Node 环境（单元测试脚本）下保持原 https.request 实现。
+let electronNet = null;
+try {
+  const electron = require('electron');
+  if (electron && typeof electron === 'object' && electron.net && typeof electron.net.fetch === 'function') {
+    electronNet = electron.net;
+  }
+} catch (e) {}
+
 const REPO = 'GreatDick/MPV-Q';
 const DEFAULT_API_BASE = 'https://api.github.com';
 // 不经过 api.github.com：直接走 GitHub Releases 的下载域名（国内常被墙的是页面/API，
@@ -47,7 +60,34 @@ function resolveHttpUrl(location, baseUrl) {
   return next.toString();
 }
 
+async function electronRequest(url, opts = {}) {
+  let parsed;
+  try { parsed = new URL(url); } catch (e) { throw new Error('无效的更新地址'); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('无效的更新地址');
+  const headers = Object.assign({ 'User-Agent': 'MPV-Q-Updater', 'Accept': 'application/vnd.github+json' }, opts.headers || {});
+  let res;
+  try {
+    res = await electronNet.fetch(parsed.toString(), {
+      method: opts.method || 'GET',
+      headers,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(opts.timeout || 20000)
+    });
+  } catch (e) {
+    const msg = e && e.message ? e.message : String(e);
+    if (/abort|timeout/i.test(msg)) throw new Error('更新请求超时');
+    throw new Error('更新请求失败：' + msg);
+  }
+  const code = res.status || 0;
+  if (code < 200 || code >= 300) {
+    try { res.body && res.body.cancel && res.body.cancel(); } catch (e) {}
+    throw new Error(`更新请求失败 HTTP ${code}`);
+  }
+  return res;
+}
+
 function request(url, opts = {}, redirects = 0) {
+  if (electronNet) return electronRequest(url, opts);
   return new Promise((resolve, reject) => {
     let parsed;
     try { parsed = new URL(url); } catch (e) { return reject(new Error('无效的更新地址')); }
@@ -80,7 +120,31 @@ function request(url, opts = {}, redirects = 0) {
   });
 }
 
-function readJson(res, limit = 2 * 1024 * 1024) {
+async function readJson(res, limit = 2 * 1024 * 1024) {
+  // Electron net.fetch 返回 Fetch Response（Web ReadableStream body）。
+  if (res && typeof res.status === 'number' && res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let bytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value ? value.byteLength : 0;
+        if (bytes > limit) {
+          try { await reader.cancel(); } catch (e) {}
+          throw new Error('更新信息过大');
+        }
+        if (value) chunks.push(Buffer.from(value));
+      }
+    } catch (e) {
+      if (e && e.message === '更新信息过大') throw e;
+      const msg = e && e.message ? e.message : String(e);
+      throw new Error(/abort|timeout/i.test(msg) ? '更新请求超时' : '更新信息读取失败：' + msg);
+    }
+    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+    catch (e) { throw new Error('更新信息格式错误'); }
+  }
   return new Promise((resolve, reject) => {
     let text = '';
     res.setEncoding('utf8');
@@ -232,11 +296,59 @@ function downloadFile(url, dest, expectedSize, onProgress) {
         setTimeout(cleanupAndReject, 250);
       }
     };
+    const pumpElectron = async (targetUrl, redirects = 0) => {
+      if (settled) return;
+      const ctrl = new AbortController();
+      let idleTimer = setTimeout(() => ctrl.abort(), 30000);
+      const touch = () => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => ctrl.abort(), 30000);
+      };
+      const stopTimer = () => { try { clearTimeout(idleTimer); } catch (e) {} };
+      try {
+        const res = await electronNet.fetch(targetUrl.toString(), {
+          headers: { 'User-Agent': 'MPV-Q-Updater' },
+          redirect: 'follow',
+          signal: ctrl.signal
+        });
+        touch();
+        if (settled) { try { res.body && res.body.cancel && res.body.cancel(); } catch (e) {} stopTimer(); return; }
+        const code = res.status || 0;
+        if (code < 200 || code >= 300) {
+          try { res.body && res.body.cancel && res.body.cancel(); } catch (e) {}
+          stopTimer();
+          return fail(new Error(`下载失败 HTTP ${code}`));
+        }
+        const total = Number(res.headers.get('content-length')) || expectedSize || 0;
+        if (!res.body || typeof res.body.getReader !== 'function') { stopTimer(); return fail(new Error('下载响应为空')); }
+        const reader = res.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          touch();
+          if (settled) { try { await reader.cancel(); } catch (e) {} stopTimer(); return; }
+          if (done) break;
+          const chunk = Buffer.from(value);
+          received += chunk.length;
+          if (onProgress) onProgress({ received, total, percent: total ? Math.min(100, Math.round(received / total * 100)) : 0 });
+          // 逐块写入并等待 drain 回调，避免 150MB 更新包在内存里无限堆积。
+          await new Promise(r => out.write(chunk, () => r()));
+          if (settled) { stopTimer(); return; }
+        }
+        stopTimer();
+        out.end();
+      } catch (e) {
+        stopTimer();
+        if (settled) return;
+        const msg = e && e.message ? e.message : String(e);
+        fail(new Error(/abort|timeout/i.test(msg) ? '下载超时' : '下载失败：' + msg));
+      }
+    };
     const pump = (target, redirects = 0) => {
       if (settled) return;
       let targetUrl;
       try { targetUrl = new URL(target); } catch (e) { return fail(new Error('下载地址无效')); }
       if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return fail(new Error('下载地址仅支持 http/https'));
+      if (electronNet) { pumpElectron(targetUrl, redirects); return; }
       const mod = targetUrl.protocol === 'https:' ? https : http;
       let req;
       try {

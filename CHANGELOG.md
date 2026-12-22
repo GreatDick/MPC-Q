@@ -3,6 +3,18 @@
 本文件记录 MPV-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.17.1 — 更新请求改用 Electron 系统网络栈，修复自签名证书链与系统代理不生效
+
+### 修复
+
+- **检查更新报 `self signed certificate in certificate chain`**：更新模块此前使用 Node.js `https.request`，它不读取 Windows 系统根证书，也不跟随系统代理/PAC；在校园网、公司网络或代理软件对 HTTPS 做中间证书注入时，浏览器和 Release 下载正常但检查更新会因自签名证书链失败。现在 Electron 主进程内的检查更新与下载全部改用 Chromium `net.fetch`（系统证书库 + 系统代理/PAC），纯 Node 测试环境仍保留原 `https` 实现。
+- **下载链路支持系统网络栈**：更新包下载同样改走 `net.fetch` 流式写入磁盘，带 30 秒无数据空闲超时（有数据到达即重置，不会误杀大文件慢速下载）与大小/重定向校验。
+
+### 验证
+
+- `verify-update` 30/30 通过。
+- Electron 主进程实测生产 `update-manifest.json` 地址检查更新成功（解析到 v1.17.0 清单），并实测 `net.fetch` 重定向下载 30KB 文件校验通过。
+
 ## v1.17.0 — 更新检查改走 Release 下载域名静态清单（无需访问 GitHub API/页面）
 
 ### 新特性与修复
