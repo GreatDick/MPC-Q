@@ -11,6 +11,7 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const PORT = 9327;
@@ -58,6 +59,16 @@ function startMock() {
       } else if (req.url.startsWith('/relative/')) {
         res.writeHead(302, { Location: req.url.slice('/relative'.length) });
         res.end();
+      } else if (req.url === '/releases/latest/download/update-manifest.json') {
+        const sha = crypto.createHash('sha256').update(zipBuf).digest('hex');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          version: '9.9.9', tag: 'v9.9.9', publishedAt: '2026-12-22T00:00:00Z', notes: '静态清单更新说明',
+          assets: {
+            x64: { name: 'MPV-Q-9.9.9-win-x64.zip', size: zipBuf.length, sha256: sha, url: `http://127.0.0.1:${PORT}/dl/x64` },
+            x86: { name: 'MPV-Q-9.9.9-win-x86.zip', size: zipBuf.length, sha256: sha, url: `http://127.0.0.1:${PORT}/dl/x86` }
+          }
+        }));
       } else if (failChecks && req.url.includes('/releases/latest')) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ message: 'simulated network failure' }));
@@ -116,6 +127,30 @@ function startMock() {
     check('检测到新版本', info.available && info.version === '9.9.9', JSON.stringify({ available: info.available, version: info.version }));
     check('按架构选中正确安装包', info.asset && info.asset.name === `MPV-Q-9.9.9-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`, JSON.stringify(info.asset));
   } catch (e) { check('检测新版本无异常', false, e.message); }
+
+  // 不访问 api.github.com：仅通过 Releases 静态清单（release 下载域名）检查更新
+  try {
+    const savedApi = process.env.MPVQ_UPDATE_API_BASE;
+    delete process.env.MPVQ_UPDATE_API_BASE;
+    process.env.MPVQ_UPDATE_MANIFEST_URL = `http://127.0.0.1:${PORT}/releases/latest/download/update-manifest.json`;
+    const viaManifest = await updater.checkUpdate('1.7.3', process.arch);
+    const expectedName = `MPV-Q-9.9.9-win-${process.arch === 'ia32' ? 'x86' : 'x64'}.zip`;
+    const expectedSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
+    check('无 GitHub API 时可通过 Releases 静态清单检查更新',
+      viaManifest && viaManifest.available === true && viaManifest.version === '9.9.9' && viaManifest.asset &&
+      viaManifest.asset.name === expectedName && viaManifest.asset.digest === 'sha256:' + expectedSha,
+      JSON.stringify({ available: viaManifest && viaManifest.available, version: viaManifest && viaManifest.version, asset: viaManifest && viaManifest.asset }));
+  } catch (e) { check('Releases 静态清单检查更新无异常', false, e.stack || e.message); }
+  finally {
+    delete process.env.MPVQ_UPDATE_MANIFEST_URL;
+    process.env.MPVQ_UPDATE_API_BASE = `http://127.0.0.1:${PORT}`;
+  }
+  try {
+    process.env.MPVQ_UPDATE_MANIFEST_URL = `http://127.0.0.1:${PORT}/missing-manifest.json`;
+    const fallback = await updater.checkUpdate('1.7.3', process.arch);
+    check('静态清单不可用时自动回退 GitHub API', fallback && fallback.available === true && fallback.version === '9.9.9', JSON.stringify({ available: fallback && fallback.available }));
+  } catch (e) { check('静态清单回退 GitHub API 无异常', false, e.message); }
+  finally { delete process.env.MPVQ_UPDATE_MANIFEST_URL; }
 
   // 资产版本必须与 release 版本精确一致，且支持相对地址重定向
   try {

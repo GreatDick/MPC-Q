@@ -3,6 +3,18 @@
 本文件记录 MPV-Q 各版本的功能与修复，详细代码变更可通过 `git log` 与 GitHub Releases 查看。
 更新历史也会在播放器「设置 → 关于 → 更新历史」中展示（自动更新时记录）。
 
+## v1.17.0 — 更新检查改走 Release 下载域名静态清单（无需访问 GitHub API/页面）
+
+### 新特性与修复
+
+- **国内网络无法访问 GitHub API/页面时仍可检测更新**：此前检查更新依赖 `api.github.com/repos/.../releases/latest`，页面和 API 不通就会直接失败，即使 Release 附件下载域名实际可连通。现在每个 Release 会附带同名静态文件 `update-manifest.json`，客户端请求 `https://github.com/GreatDick/MPV-Q/releases/latest/download/update-manifest.json`（由 GitHub 重定向到最新正式版附件），从清单读取版本、各架构 zip 的大小、SHA-256 与下载地址；下载地址使用相对路径解析，只走 Release 下载链路，不访问 API 和 HTML 页面。清单不可用时自动回退原 GitHub API 链路。
+- **构建自动生成更新清单**：`scripts/build.js` 在打包完成后生成 `dist/update-manifest.json`，包含版本、发布日期、更新说明、x64/x86 包大小与 SHA-256，发布时随 Release 一并上传，后续版本无需手工维护。
+- **首次升级说明**：v1.16.9 及更早版本仍使用旧的 API 检查逻辑，需要手动下载一次 `MPV-Q-1.17.0-win-x64.zip` 覆盖升级（或从 Release 页面下载）；升级到 v1.17.0 后，后续检查更新不再依赖 GitHub API。
+
+### 验证
+
+- `verify-update` 新增「无 GitHub API 时通过 Releases 静态清单检查更新」及「清单不可用时自动回退 API」用例，并继续覆盖检查更新失败时设置窗口保持打开。
+
 ## v1.16.9 — 修复检查更新失败时弹窗抢焦点导致设置窗口像被自动关闭
 
 ### 修复

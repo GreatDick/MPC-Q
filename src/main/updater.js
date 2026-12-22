@@ -14,6 +14,10 @@ const crypto = require('crypto');
 
 const REPO = 'GreatDick/MPV-Q';
 const DEFAULT_API_BASE = 'https://api.github.com';
+// 不经过 api.github.com：直接走 GitHub Releases 的下载域名（国内常被墙的是页面/API，
+// 而 release 下载链接通常仍可直连）。每个 Release 附带同名静态清单 update-manifest.json，
+// /releases/latest/download/ 由 GitHub 重定向到最新正式版，无需访问 HTML 页面或 API。
+const DEFAULT_MANIFEST_URL = `https://github.com/${REPO}/releases/latest/download/update-manifest.json`;
 const UPDATE_ROOT = path.join(os.tmpdir(), 'mpvq-update');
 const STATUS_FILE = path.join(UPDATE_ROOT, 'status.json');
 const MAX_REDIRECTS = 5;
@@ -97,7 +101,55 @@ function assetNameFor(arch, version) {
   return `MPV-Q-${version}-${suffix}`;
 }
 
-async function checkUpdate(currentVersion, arch) {
+function manifestUrl() {
+  return process.env.MPVQ_UPDATE_MANIFEST_URL || DEFAULT_MANIFEST_URL;
+}
+
+/** 从 Release 静态清单检查更新：不访问 api.github.com / HTML 页面，仅使用 Releases 下载链路。 */
+async function checkUpdateViaManifest(currentVersion, arch) {
+  const mUrl = manifestUrl();
+  const data = await readJson(await request(mUrl, { timeout: 12000 }), 512 * 1024);
+  const parsed = parseVersion(data.version || data.tag || '');
+  if (!parsed) throw new Error('更新清单版本格式错误');
+  const version = parsed.join('.');
+  const tag = String(data.tag || ('v' + version)).trim();
+  const expectedAsset = assetNameFor(arch, version).toLowerCase();
+  const archKey = arch === 'ia32' ? 'x86' : 'x64';
+  const rawAsset = data.assets && typeof data.assets === 'object'
+    ? (data.assets[archKey] || (Array.isArray(data.assets) ? data.assets.find(a => String(a && a.name || '').toLowerCase() === expectedAsset) : null))
+    : null;
+  let asset = null;
+  if (rawAsset && String(rawAsset.name || '').toLowerCase() === expectedAsset) {
+    const name = String(rawAsset.name);
+    let assetUrl = '';
+    try {
+      const rawUrl = rawAsset.url || `../../download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+      assetUrl = new URL(String(rawUrl), mUrl).toString();
+    } catch (e) { assetUrl = ''; }
+    if (/^https?:\/\//i.test(assetUrl)) {
+      const hex = String(rawAsset.sha256 || '').trim().toLowerCase();
+      const digest = /^[0-9a-f]{64}$/.test(hex) ? `sha256:${hex}` : '';
+      asset = { name, url: assetUrl, size: Number(rawAsset.size) || 0, digest };
+    }
+  }
+  const newer = compareVersions(version, currentVersion) > 0;
+  let htmlUrl = typeof data.htmlUrl === 'string' ? data.htmlUrl : '';
+  if (!htmlUrl) {
+    try { htmlUrl = new URL(`../../tag/${encodeURIComponent(tag)}`, mUrl).toString(); } catch (e) { htmlUrl = ''; }
+  }
+  return {
+    version,
+    newer,
+    available: newer && !!asset,
+    hasAsset: !!asset,
+    notes: typeof data.notes === 'string' ? data.notes.slice(0, 4000) : (typeof data.body === 'string' ? data.body.slice(0, 4000) : ''),
+    publishedAt: data.publishedAt || data.published_at || '',
+    htmlUrl,
+    asset
+  };
+}
+
+async function checkUpdateViaApi(currentVersion, arch) {
   const url = `${apiBase()}/repos/${REPO}/releases/latest`;
   const data = await readJson(await request(url));
   const rawVersion = String(data.tag_name || data.name || '').trim();
@@ -125,6 +177,23 @@ async function checkUpdate(currentVersion, arch) {
     // GitHub Releases 会为每个资产提供 sha256 digest（形如 "sha256:<hex>"），用于校验下载完整性。
     asset: asset ? { name: asset.name, url: asset.browser_download_url, size: Number(asset.size) || 0, digest: typeof asset.digest === 'string' ? asset.digest : '' } : null
   };
+}
+
+/**
+ * 检查更新：优先用 Release 静态清单（只依赖 release 下载域名），失败再回退 GitHub API。
+ * 设置 MPVQ_UPDATE_API_BASE 且未显式指定 MPVQ_UPDATE_MANIFEST_URL 时保持旧行为（测试/自建 API）。
+ */
+async function checkUpdate(currentVersion, arch) {
+  let manifestErr = null;
+  if (process.env.MPVQ_UPDATE_MANIFEST_URL || !process.env.MPVQ_UPDATE_API_BASE) {
+    try { return await checkUpdateViaManifest(currentVersion, arch); }
+    catch (e) { manifestErr = e; }
+  }
+  try { return await checkUpdateViaApi(currentVersion, arch); }
+  catch (e) {
+    if (manifestErr) throw new Error(`更新检查失败：${manifestErr.message}；备用 API：${e.message}`);
+    throw e;
+  }
 }
 
 /** 提取 GitHub 资产 digest 中的 sha256 十六进制值；没有或格式不符返回空串。 */

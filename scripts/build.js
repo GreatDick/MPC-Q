@@ -5,6 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
@@ -110,6 +111,46 @@ function verifyKoffiArch(outDir, arch) {
   console.log(`[verify] koffi 仅保留 ${expected} 原生模块`);
 }
 
+function releaseNotesFor(version) {
+  try {
+    const lines = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8').split(/\r?\n/);
+    const prefix = `## v${version}`;
+    const start = lines.findIndex(l => l.startsWith(prefix + ' ') || l.startsWith(prefix + ' —') || l === prefix);
+    if (start < 0) return '';
+    let end = start + 1;
+    while (end < lines.length && !lines[end].startsWith('## v')) end++;
+    return lines.slice(start + 1, end).join('\n').trim();
+  } catch (e) { return ''; }
+}
+
+// 生成随 Release 上传的静态更新清单：客户端只访问 Releases 下载域名即可检查更新，
+// 不再依赖 api.github.com 或 GitHub HTML 页面；zip 的 SHA-256 由本清单提供校验。
+function writeUpdateManifest() {
+  const assets = {};
+  for (const arch of ARCHS) {
+    const key = arch === 'ia32' ? 'x86' : 'x64';
+    const name = `MPV-Q-${VERSION}-win-${key}.zip`;
+    const p = path.join(DIST, name);
+    if (!fs.existsSync(p)) continue;
+    assets[key] = {
+      name,
+      size: fs.statSync(p).size,
+      sha256: crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),
+      url: `../../download/v${VERSION}/${encodeURIComponent(name)}`
+    };
+  }
+  const manifest = {
+    version: VERSION,
+    tag: `v${VERSION}`,
+    publishedAt: new Date().toISOString(),
+    notes: releaseNotesFor(VERSION),
+    assets
+  };
+  const out = path.join(DIST, 'update-manifest.json');
+  fs.writeFileSync(out, JSON.stringify(manifest, null, 2) + '\n');
+  console.log(`[OK] ${out}`);
+}
+
 function main() {
   const only = process.argv[2];
   const targets = only ? ARCHS.filter(a => a === only) : ARCHS;
@@ -147,6 +188,7 @@ function main() {
       arch === 'ia32' ? 'win-ia32' : 'win-x64']);
     console.log(`\n[OK] ${zipPath}\n`);
   }
+  writeUpdateManifest();
 }
 
 main();
